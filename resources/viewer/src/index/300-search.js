@@ -884,16 +884,14 @@ function _szPlacePopupDOM(lat, lon, name, enrich) {
     any = true;
   }
   // Only http(s) links may come out of index data (a `javascript:`
-  // website value would otherwise execute on tap).
-  var wsHref = (typeof enrich.ws === 'string' && /^https?:\/\//i.test(enrich.ws.trim()))
-    ? enrich.ws.trim() : null;
+  // website value would otherwise execute on tap): szHttpUrl (110).
+  var wsHref = szHttpUrl(enrich.ws);
   if (wsHref) addLink(wsHref, '🌐', wsHref);
   if (enrich.p)  addLink('tel:' + String(enrich.p).replace(/\s+/g, ''), '📞', String(enrich.p));
   if (Array.isArray(enrich.soc)) {
     enrich.soc.forEach(function(s) {
-      // Same rule as the website: http(s) links only.
-      if (typeof s !== 'string' || !/^https?:\/\//i.test(s.trim())) return;
-      s = s.trim();
+      s = szHttpUrl(s);
+      if (!s) return;
       var host = s.toLowerCase();
       var g = /facebook/.test(host) ? 'f' :
               /instagram/.test(host) ? 'IG' :
@@ -904,25 +902,18 @@ function _szPlacePopupDOM(lat, lon, name, enrich) {
   }
   if (any) box.appendChild(contact);
   if (!window.streetzimRouting ||
-      typeof window.streetzimRouting.open !== 'function') {
+      typeof window.streetzimRouting.directionsTo !== 'function') {
     return box;
   }
 
-  // NOTE: see project_directions_button_duplicated.md memory.
-  // This is the SEARCH-PIN copy of the Directions button. There's
-  // a near-identical sibling in initWikidataPopups
-  // (~line 4382). Any click-handler change MUST be applied to
-  // BOTH or only one popup-source gets the new behaviour.
   var btn = document.createElement('button');
   btn.className = 'pin-directions';
   btn.textContent = szT('popup.directions_to_here', 'Directions to here');
   btn.addEventListener('click', function(ev) {
     // Close the parent popup before firing the route — otherwise it
     // sits on top of the drawn route asking the user to choose
-    // "Directions to here" again. Cf. the same fix in
-    // initWikidataPopups.buildDirectionsButton — there are TWO copies
-    // of this button-construction code in the file (this one is the
-    // search-pin path; the other is the Wikidata feature-popup path).
+    // "Directions to here" again. A tapped label's popup has its own copy
+    // of this closing (400-wikidata-popup.js, buildDirectionsButton).
     try {
       var popEl = ev && ev.target && ev.target.closest
         ? ev.target.closest('.maplibregl-popup') : null;
@@ -946,24 +937,7 @@ function _szPlacePopupDOM(lat, lon, name, enrich) {
         }
       }
     } catch (e3) {}
-    window.streetzimRouting.open();
-    window.streetzimRouting.setDest(lat, lon, name || undefined);
-    var cached = window.__streetzimLastLoc;
-    var fresh = cached && (Date.now() - cached.ts) < 10 * 60 * 1000;
-    if (fresh) {
-      window.streetzimRouting.setOrigin(cached.lat, cached.lon, SZ_HERE);
-    } else if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        function(pos) {
-          window.__streetzimLastLoc = {
-            lat: pos.coords.latitude, lon: pos.coords.longitude, ts: Date.now()
-          };
-          window.streetzimRouting.setOrigin(
-            pos.coords.latitude, pos.coords.longitude, SZ_HERE);
-        },
-        function() {},
-        { enableHighAccuracy: false, maximumAge: 60000, timeout: 8000 });
-    }
+    window.streetzimRouting.directionsTo(lat, lon, name || undefined);
   });
   box.appendChild(btn);
   return box;
@@ -997,6 +971,7 @@ function initSearch(map) {
       row.classList.toggle('sz-under-results', hide);
       var was = document.body.classList.contains('sz-search-open');
       document.body.classList.toggle('sz-search-open', open);
+      input.setAttribute('aria-expanded', open ? 'true' : 'false');
       if (was && !open && typeof _placeSearchAreaPill === 'function') _placeSearchAreaPill();
     }
     var watch = new MutationObserver(sync);
@@ -1026,9 +1001,10 @@ function initSearch(map) {
   var CHUNK_CACHE_BUDGET = ((navigator.deviceMemory && navigator.deviceMemory <= 2) ? 12 : 32) * 1024 * 1024;
   var pendingFetches = {};   // prefix -> Promise
 
-  // Load manifest
-  fetch(baseUrl + 'search-data/manifest.json')
-    .then(function(r) { return r.json(); })
+  // Load manifest. With map-config.json's retries (120): one request the
+  // reader dropped at start-up left search off until the page was reloaded.
+  var wanted = '';   // asked for before there was an index to search
+  var manifestAsked = fetchZimJson('search-data/manifest.json', 1)
     .then(function(data) {
       manifest = data;
       input.placeholder = szTn('search.placeholder_count', data.total,
@@ -1036,6 +1012,7 @@ function initSearch(map) {
       // State for the smoke gates, which must not read the (translatable)
       // placeholder: ready / unavailable.
       input.setAttribute('data-sz-search', 'ready');
+      if (wanted) doSearch(wanted);
     })
     .catch(function() {
       input.placeholder = szT('search.unavailable', 'Search unavailable');
@@ -1043,13 +1020,16 @@ function initSearch(map) {
       input.disabled = true;
     });
 
-  // Fetch a chunk by prefix, with caching
+  // Fetch a chunk by prefix, with caching. null when it did not arrive
+  // (not cached: the next search asks again), so that "No results" is said
+  // only of a map that was read; [] when the map has no such chunk.
   function fetchChunk(prefix) {
     if (chunkCache[prefix]) { touchChunk(prefix); return Promise.resolve(chunkCache[prefix]); }
     if (pendingFetches[prefix]) return pendingFetches[prefix];
 
     var p = fetch(baseUrl + 'search-data/' + encodeURIComponent(prefix) + '.json')
       .then(function(r) {
+        if (r.status === 404 || r.status === 410) return { data: [], bytes: 0 };
         if (!r.ok) throw new Error('HTTP ' + r.status);
         var len = parseInt(r.headers.get('Content-Length') || '0', 10) || 0;
         return r.json().then(function(data) { return { data: data, bytes: len }; });
@@ -1078,9 +1058,10 @@ function initSearch(map) {
         }
         return data;
       })
-      .catch(function() {
+      .catch(function(err) {
         delete pendingFetches[prefix];
-        return [];
+        dbg('search chunk failed', prefix, describeError(err));
+        return null;
       });
     pendingFetches[prefix] = p;
     return p;
@@ -1350,7 +1331,11 @@ var SEARCH_SHARDS = (function () {
   // next character of the most common word, not FNV hash) would let
   // "san" target a single sub-chunk instead of all 256.
   // `accept` (optional) replaces the name test: the sign reader's fuzzy one.
-  function streamFilterChunks(prefixes, query, accept, addrs) {
+  // `isStale` (optional): true once nobody waits for the answer. The chunks
+  // not asked for yet are then left alone ("sa" typed on to "sant" went on
+  // reading "sa"'s, up to 256 of them, beside the new search's).
+  // The matches carry `failed`, the number of chunks that did not arrive.
+  function streamFilterChunks(prefixes, query, accept, addrs, isStale) {
     if (!prefixes || !prefixes.length) return Promise.resolve([]);
     var qNorm = normalizeText(query || '');
     // Skip address records unless the query contains a digit. Each
@@ -1363,6 +1348,7 @@ var SEARCH_SHARDS = (function () {
     // re-include addresses.
     var includeAddrs = addrs || /\d/.test(qNorm);
     var matches = [];
+    matches.failed = 0;
     var MAX_CONCURRENT = 6;
     var MAX_RESULTS = 20000;  // soft cap; scorer slices top ~20 anyway
     var i = 0;
@@ -1371,6 +1357,9 @@ var SEARCH_SHARDS = (function () {
       var done = false;
       function pump() {
         if (done) return;
+        if (isStale && isStale()) {
+          done = true; return resolve(matches);
+        }
         if (matches.length >= MAX_RESULTS && inFlight === 0) {
           done = true; return resolve(matches);
         }
@@ -1383,7 +1372,8 @@ var SEARCH_SHARDS = (function () {
           (function(prefix) {
             inFlight++;
             fetchChunk(prefix).then(function(chunk) {
-              if (chunk && chunk.length) {
+              if (!chunk) matches.failed++;
+              if (chunk && chunk.length && !(isStale && isStale())) {
                 for (var j = 0; j < chunk.length; j++) {
                   var rec = chunk[j];
                   var name = rec && rec.n;
@@ -1398,6 +1388,7 @@ var SEARCH_SHARDS = (function () {
             }).catch(function() {
               // Swallow individual chunk failures; partial results
               // are better than no results.
+              matches.failed++;
             }).then(function() {
               inFlight--;
               pump();
@@ -1639,16 +1630,45 @@ var SEARCH_SHARDS = (function () {
   // than mirroring every optional field as a data-attribute.
   var lastSearchMatches = [];
 
-  function renderResults(matches) {
+  // Read out for a screen reader: an empty list says nothing by itself.
+  var liveEl = document.createElement('div');
+  liveEl.setAttribute('role', 'status');
+  liveEl.style.cssText = 'position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;';
+  if (resultsEl.parentNode) resultsEl.parentNode.insertBefore(liveEl, resultsEl);
+
+  // The list as a listbox of rows; the recent places' heading and its button
+  // may not be in one, so theirs is an element of its own (showRecents).
+  function listIn(el) {
+    var own = el === resultsEl;
+    if (own) {
+      resultsEl.setAttribute('role', 'listbox');
+    } else {
+      resultsEl.removeAttribute('role');
+      el.setAttribute('role', 'listbox');
+      el.setAttribute('aria-label', szT('places.recent_searches', 'Recent searches'));
+    }
+    input.setAttribute('aria-controls', el.id);
+  }
+
+  // `failed`: part of the index did not arrive, so an empty list is not the
+  // map's answer.
+  var listFailed = false;
+  function renderResults(matches, failed) {
     activeIdx = -1;
+    listFailed = !!(failed && !matches.length);
+    listIn(resultsEl);
+    input.removeAttribute('aria-activedescendant');
     lastSearchMatches = matches;
     resultsEl.removeAttribute('data-sz-recent');
     if (matches.length === 0) {
-      resultsEl.innerHTML = '<div class="search-no-results"></div>';
-      resultsEl.firstChild.textContent = szT('search.no_results', 'No results found');
+      resultsEl.innerHTML = '<div class="search-no-results" role="option" aria-disabled="true"></div>';
+      resultsEl.firstChild.textContent = failed ? szT('search.unavailable', 'Search unavailable')
+        : szT('search.no_results', 'No results found');
+      liveEl.textContent = resultsEl.firstChild.textContent;
       resultsEl.style.display = 'block';
       return;
     }
+    liveEl.textContent = '';
     var html = '';
     for (var j = 0; j < matches.length; j++) {
       var m = matches[j].item;
@@ -1660,7 +1680,7 @@ var SEARCH_SHARDS = (function () {
       var distLabel = matches[j].dist ? ' &middot; ' + escapeHtml(matches[j].dist) : '';
       // In the map's second language when the record has a name in it (`ln`).
       var shown = _szShownNames(m, SZ_LANG2);
-      html += '<div class="search-result" data-idx="' + j +
+      html += '<div class="search-result" role="option" aria-selected="false" id="search-result-' + j + '" data-idx="' + j +
         '" data-lat="' + m.a + '" data-lon="' + m.o + '" data-type="' + m.t +
         '" data-name="' + escapeHtml(m.n) + '">' +
         // Names shown cut at a ";" (130, szFirstName); data-name keeps
@@ -1682,8 +1702,11 @@ var SEARCH_SHARDS = (function () {
 
   function dismissSearchResults() {
     clearTimeout(debounceTimer);
+    debounceTimer = null;
     searchSeq++;
+    wanted = '';
     activeIdx = -1;
+    input.removeAttribute('aria-activedescendant');
     resultsEl.style.display = 'none';
   }
 
@@ -1699,6 +1722,11 @@ var SEARCH_SHARDS = (function () {
     if (!recs.length) return;
     searchSeq++;
     renderResults(recs.map(function(r) { return { item: r, score: 0 }; }));
+    var list = document.createElement('div');
+    list.id = 'search-recent-list';
+    while (resultsEl.firstChild) list.appendChild(resultsEl.firstChild);
+    resultsEl.appendChild(list);
+    listIn(list);
     var head = document.createElement('div');
     head.className = 'search-recent-head';
     var label = document.createElement('span');
@@ -1720,6 +1748,7 @@ var SEARCH_SHARDS = (function () {
   }
 
   function doSearch(query) {
+    wanted = manifest ? '' : query;
     if (!manifest || query.length < 2) {
       resultsEl.style.display = 'none';
       return;
@@ -1736,11 +1765,11 @@ var SEARCH_SHARDS = (function () {
   function cornerRows(cq, seq) {
     var streetsOf = function(part) {
       var p = normalizeText(part);
-      return streamFilterChunks(getPrefixes(part), part).then(function(ms) {
-        return ms.filter(function(r) {
-          return r.t === 'street' && [r.n, r.nn].some(function(n) { return n && _szStreetStarts(normalizeText(n), p); });
-        });
-      });
+      // _szStreetStarts is the whole test, in place of the name containing
+      // what was typed: "Main Blvd" is not in "Main Boulevard".
+      return streamFilterChunks(getPrefixes(part), part, function(r) {
+        return r.t === 'street' && [r.n, r.nn].some(function(n) { return n && _szStreetStarts(normalizeText(n), p); });
+      }, false, function() { return seq !== searchSeq; });
     };
     return Promise.all([streetsOf(cq[0]), streetsOf(cq[1])]).then(function(ab) {
       if (seq !== searchSeq) return [];
@@ -1757,13 +1786,14 @@ var SEARCH_SHARDS = (function () {
   // or after them when one of those is named exactly what was typed
   // ("Barnes & Noble" is a shop before it is two streets)
   function doSearchWords(query, seq, corners) {
-    var render = function(rows) {
-      if (!corners) { renderResults(rows); return; }
+    var stale = function() { return seq !== searchSeq; };
+    var render = function(rows, failed) {
+      if (!corners) { renderResults(rows, failed); return; }
       corners.then(function(cs) {
         if (seq !== searchSeq) return;
         var q = normalizeText(query);
         var named = rows.some(function(m) { return normalizeText(m.item.n || '') === q || normalizeText(m.item.nn || '') === q; });
-        renderResults((named ? rows.concat(cs) : cs.concat(rows)).slice(0, 15));
+        renderResults((named ? rows.concat(cs) : cs.concat(rows)).slice(0, 15), failed);
       });
     };
     var prefixes = getPrefixes(query);
@@ -1784,8 +1814,12 @@ var SEARCH_SHARDS = (function () {
     }
     if (anyMissing) {
       while (resultsEl.firstChild) resultsEl.removeChild(resultsEl.firstChild);
+      listFailed = false;
+      listIn(resultsEl);
       var loadingRow = document.createElement('div');
       loadingRow.className = 'search-result';
+      loadingRow.setAttribute('role', 'option');
+      loadingRow.setAttribute('aria-disabled', 'true');
       loadingRow.setAttribute('data-sz-pending', '1');  // not a result (gates)
       loadingRow.style.pointerEvents = 'none';
       loadingRow.style.opacity = '0.7';
@@ -1796,7 +1830,7 @@ var SEARCH_SHARDS = (function () {
 
     // Stream-fetch with per-chunk filter — bounds peak heap on hot
     // prefixes (e.g. "sa" → 256 sub-chunks). See streamFilterChunks.
-    streamFilterChunks(prefixes, query).then(function(matches) {
+    streamFilterChunks(prefixes, query, null, false, stale).then(function(matches) {
       if (seq !== searchSeq) return;  // Stale query, discard
       var scored = scoreResults(matches, query);
       // Targeting reads the leaf for what was typed, so it misses matches
@@ -1804,20 +1838,20 @@ var SEARCH_SHARDS = (function () {
       // all street names). When that would leave the user with almost
       // nothing, pay for the old whole-prefix scan instead.
       if (scored.length < 5 && prefixes.targeted) {
-        streamFilterChunks(getPrefixes(query, { noTargeting: true }), query)
+        streamFilterChunks(getPrefixes(query, { noTargeting: true }), query, null, false, stale)
           .then(function(more) {
             if (seq !== searchSeq) return;
-            render(scoreResults(more, query));
+            render(scoreResults(more, query), matches.failed + more.failed);
           })
           .catch(function() {
             // Show what targeting did find rather than leaving "Searching…".
-            if (seq === searchSeq) render(scored);
+            if (seq === searchSeq) render(scored, true);
           });
         return;
       }
-      render(scored);
+      render(scored, matches.failed);
     }, function() {
-      if (seq === searchSeq) render([]);
+      if (seq === searchSeq) render([], true);
     });
   }
 
@@ -1830,6 +1864,7 @@ var SEARCH_SHARDS = (function () {
   }
 
   function selectResult(el) {
+    _cancelChipLoad();
     var idx = parseInt(el.getAttribute('data-idx'), 10);
     var match = (isFinite(idx) && lastSearchMatches[idx]) || null;
     var item = match && match.item ? match.item : null;
@@ -1903,7 +1938,7 @@ var SEARCH_SHARDS = (function () {
     var v = input.value.trim();
     clearBtn.style.display = v ? 'block' : 'none';
     if (!v) { showRecents(); return; }
-    debounceTimer = setTimeout(function() { doSearch(v); }, 200);
+    debounceTimer = setTimeout(function() { debounceTimer = null; doSearch(v); }, 200);
   });
   // An empty box in use shows the recent places (a tap as well as focus:
   // the box keeps focus after the list is put away).
@@ -1924,6 +1959,18 @@ var SEARCH_SHARDS = (function () {
     } else if (e.key === 'Enter' && activeIdx >= 0 && items[activeIdx]) {
       e.preventDefault();
       selectResult(items[activeIdx]);
+    } else if (e.key === 'Enter' && !e.isComposing) {
+      // No row chosen: search now rather than after the typing pause, again
+      // where the index did not arrive or the list was put away, and put a
+      // phone's keyboard away, off the results. Where there is no such
+      // keyboard the box keeps focus, for the arrows.
+      var v = input.value.trim();
+      if (v && (debounceTimer || listFailed || resultsEl.style.display !== 'block')) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+        doSearch(v);
+      }
+      if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) input.blur();
     } else if (e.key === 'Escape') {
       dismissSearchResults();
       input.blur();
@@ -1933,8 +1980,12 @@ var SEARCH_SHARDS = (function () {
   function updateActive(items) {
     for (var i = 0; i < items.length; i++) {
       items[i].classList.toggle('active', i === activeIdx);
+      items[i].setAttribute('aria-selected', i === activeIdx ? 'true' : 'false');
     }
-    if (items[activeIdx]) items[activeIdx].scrollIntoView({ block: 'nearest' });
+    if (items[activeIdx]) {
+      input.setAttribute('aria-activedescendant', items[activeIdx].id);
+      items[activeIdx].scrollIntoView({ block: 'nearest' });
+    }
   }
 
   // Prevent input blur when tapping/clicking results so the keyboard
@@ -2134,6 +2185,7 @@ var SEARCH_SHARDS = (function () {
       return true;
     }
     return streamFilterChunks(prefixes, '', accept, hasDigits && !!opts.admit).then(function(found) {
+      var failed = found.failed;
       if (typeof opts.prune === 'function') found = opts.prune(found, words);
       // two street blades: their corner first (_szSignCorner)
       var corner = _szSignCorner(_szSignCornerCands(found, scores));
@@ -2158,7 +2210,7 @@ var SEARCH_SHARDS = (function () {
         m.signSim = sc.sim || 0;
       });
       if (seq === searchSeq && (typeof opts.label !== 'function' || opts.label(scored, found, words) !== false)) {
-        renderResults(scored);
+        renderResults(scored, failed);
       }
       return scored;
     });
@@ -2166,27 +2218,38 @@ var SEARCH_SHARDS = (function () {
 
   // Shared search API — used by routing panel's typeahead inputs so we
   // don't duplicate the manifest/chunk/scoring infrastructure. Returns
-  // a Promise resolving to scored matches: [{item:{n,t,a,o,...}, score, dist}].
+  // a Promise resolving to scored matches: [{item:{n,t,a,o,...}, score, dist}],
+  // rejected when there are none because the index, or a part of it, did not
+  // arrive ("no results" is an answer, that is not).
   map._queryPlaces = function(query) {
-    if (!manifest || !query || query.length < 2) return Promise.resolve([]);
+    if (!query || query.length < 2) return Promise.resolve([]);
+    return manifestAsked.then(function() {
+      if (!manifest) throw new Error('no search index');
+      return queryPlaces(query);
+    });
+  };
+  function queryPlaces(query) {
     var prefixes = getPrefixes(query);
     if (!prefixes.length) return Promise.resolve([]);
     // Stream + filter — same OOM-avoidance as the inline typeahead
     // above. Used by the routing-panel typeahead.
     return streamFilterChunks(prefixes, query).then(function(matches) {
       var scored = scoreResults(matches, query);
+      var failed = matches.failed;
+      function answer(rows) {
+        if (!rows.length && failed) throw new Error('search index incomplete');
+        return rows;
+      }
       // Same few-results fallback as the main search box: targeting can
       // miss mid-word matches, and a typeahead that finds nothing is worse
       // than one that takes a moment longer.
       if (scored.length < 5 && prefixes.targeted) {
         return streamFilterChunks(getPrefixes(query, { noTargeting: true }), query)
-          .then(function(more) { return scoreResults(more, query); })
-          // The routing typeahead awaits this; a rejection must not take the
-          // panel down, so fall back to what targeting found.
-          .catch(function() { return scored; });
+          .then(function(more) { failed += more.failed; return scoreResults(more, query); })
+          .then(answer);
       }
-      return scored;
+      return answer(scored);
     });
-  };
+  }
 }
 

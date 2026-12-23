@@ -1,8 +1,3 @@
-  // Keep HUD units in sync with the scale bar unit toggle
-  map.on('streetzim.units', function() {
-    // Next position tick will pick up new unit. No-op here; kept for future.
-  });
-
   // Host-container hook — lets a wrapper like the mcpzim iOS chat view
   // drive routing + drive-mode from injected JS. All routing state
   // (lastRoute, setOriginFromLatLon, modeBtns, graph) is function-scoped
@@ -19,7 +14,7 @@
     // feature-detect. Callers that need a given method should test
     // for it (`typeof window.streetzimRouting.foo === "function"`),
     // but the version helps diagnostics attribute "host vs ZIM" skew.
-    version: 6,
+    version: 7,
     /// Travel mode routes are planned for: 'drive', 'walk' or 'bike'
     /// (version 6). `travelModes` lists what this ZIM supports;
     /// setTravelMode re-plans the current route and returns false for an
@@ -54,27 +49,21 @@
     close: function() {
       deactivate();
     },
+    /// "Directions to here" (version 7), as the viewer's own popups do it:
+    /// opens the panel, sets the destination (`name` shows in its box; left
+    /// out, the coordinates do) and starts from the device's position: a fix
+    /// of the last ten minutes, else a lookup, which is dropped when the user
+    /// chooses another start or closes the panel first. While the start field
+    /// is open the position waits until it is left with nothing typed. Where
+    /// the device gives none, a start set before stays (and the route from
+    /// it); without one the panel says why there is none.
+    directionsTo: directionsTo,
     loadGraph: loadGraph,
     get graphReady() { return !!graph; },
     get hasRoute()   { return !!lastRoute; },
     get driveActive() { return !!driveMode.active; },
     get lastEnteredMode() { return window.streetzimRouting.__lastEnteredMode || null; },
 
-    /// Atomic "enter drive mode with these endpoints". Handles the full
-    /// sequence internally so host containers (e.g. the mcpzim iOS chat
-    /// view) don't have to orchestrate it across the JS bridge:
-    ///   1. Kick off loadGraph if needed, poll graphReady.
-    ///   2. Call setOriginFromLatLon / setDestFromLatLon.
-    ///   3. Poll lastRoute (set asynchronously by computeAndDrawRoute).
-    ///   4. Call driveMode.enter(mode) *directly* — not via modeBtn.click(),
-    ///      which toggles and can flip the HUD off on repeated calls.
-    ///   5. Mark modeBtns UI to match (active-mode class on selected,
-    ///      hidden-mode on the others + Exit label) so the visual state
-    ///      agrees with the internal state when the user eventually
-    ///      returns to the routing panel.
-    /// Returns a Promise that resolves when drive mode is active or
-    /// rejects on timeout / error. Safe to call multiple times —
-    /// subsequent calls while already active are a no-op.
     /// Clear any active route. Matches the "Clear route" button in the
     /// routing panel — removes markers, line, go-row, and exits drive
     /// mode if active.
@@ -87,8 +76,7 @@
     /// pre-activated visual state.
     exitDriveMode: function() {
       if (!driveMode.active) return;
-      driveMode.exit();
-      resetGoButtons();
+      leaveDriveMode();
       window.streetzimRouting.__lastEnteredMode = null;
     },
 
@@ -102,6 +90,8 @@
       if (driveMode.active) {
         driveMode.exit();
         resetGoButtons();
+      } else if (!routeIsCurrent()) {
+        return false;
       }
       if (!lastRoute) return false;
       // A ZIM that plans walk / bike routes re-plans for the new mode
@@ -113,28 +103,13 @@
           && (lastRoute.travel || 'drive') !== newMode) {
         setTravelMode(newMode, false);
         var plan = navPlanSeq;
-        var polls = 0;
-        var poll = setInterval(function() {
-          polls++;
-          if (plan !== navPlanSeq || polls > 600) {
-            clearInterval(poll);
-          } else if (lastRoute && lastRoute.travel === newMode) {
-            clearInterval(poll);
-            window.streetzimRouting.switchDriveMode(newMode);
-          }
-        }, 100);
+        whenRouteSettled(function(outcome) {
+          if (outcome === 'done' && plan === navPlanSeq) window.streetzimRouting.switchDriveMode(newMode);
+        });
         return true;
       }
-      driveMode.enter(newMode);
+      if (!startDriveMode(newMode)) return false;
       window.streetzimRouting.__lastEnteredMode = newMode;
-      Object.keys(modeBtns).forEach(function(m) {
-        if (m === newMode) {
-          modeBtns[m].classList.add("active-mode");
-          modeBtns[m].textContent = szT('drive.exit_button', 'Exit');
-        } else {
-          modeBtns[m].classList.add("hidden-mode");
-        }
-      });
       return true;
     },
 
@@ -380,6 +355,23 @@
       if ("panel" in opts)    setDisplay(document.getElementById("routing-panel"),    opts.panel);
     },
 
+    /// Atomic "enter drive mode with these endpoints". Handles the full
+    /// sequence internally so host containers (e.g. the mcpzim iOS chat
+    /// view) don't have to orchestrate it across the JS bridge:
+    ///   1. Kick off loadGraph if needed, wait for the graph.
+    ///   2. Call setOriginFromLatLon / setDestFromLatLon.
+    ///   3. Wait for their route (computeAndDrawRoute).
+    ///   4. Call driveMode.enter(mode) *directly* — not via modeBtn.click(),
+    ///      which toggles and can flip the HUD off on repeated calls.
+    ///   5. Mark modeBtns UI to match (active-mode class on selected,
+    ///      hidden-mode on the others + Exit label) so the visual state
+    ///      agrees with the internal state when the user eventually
+    ///      returns to the routing panel.
+    /// Returns a Promise that resolves when drive mode is active. It rejects
+    /// when the graph cannot be loaded, an end has no road near it, there is
+    /// no route, another route is asked for first, the browser has no
+    /// geolocation, or after ten minutes. Safe to call multiple times —
+    /// subsequent calls while already active are a no-op.
     enterDriveMode: function(mode, origLat, origLon, destLat, destLon) {
       return new Promise(function(resolve, reject) {
         if (!modeBtns[mode]) {
@@ -390,45 +382,54 @@
         if (driveMode.active && window.streetzimRouting.__lastEnteredMode === mode) {
           return resolve({ alreadyActive: true });
         }
-        function waitFor(test, cb, label, tries) {
-          tries = tries || 0;
-          if (test()) return cb();
-          if (tries > 300) return reject(new Error("timeout waiting for " + label));
-          setTimeout(function() { waitFor(test, cb, label, tries + 1); }, 100);
+        // Told once, whichever comes first; the cap is queueGraphPick's (a
+        // country's index takes minutes over Kiwix on iOS).
+        var over = false;
+        var cap = setTimeout(function() { fail('timeout'); }, 10 * 60 * 1000);
+        function fail(why) {
+          if (over) return;
+          over = true;
+          clearTimeout(cap);
+          reject(new Error(why));
         }
-        if (!graph) loadGraph();
-        waitFor(function() { return !!graph; }, function() {
+        function withGraph() {
+          if (over) return;
+          if (!graph) {
+            if (loadGraphInflight) setTimeout(withGraph, 100);
+            else fail('routing data unavailable');
+            return;
+          }
           // Drop any previous route AND endpoints first. Nulling only
           // lastRoute left the old destNode in place, so the origin
-          // snap could compute origin→old-dest and the poll below would
-          // resolve on that before the new destination was routed.
+          // snap could compute origin→old-dest and navigation would start
+          // on that before the new destination was routed.
           clearRoute();
           // Plan the route for the navigation mode when the ZIM can.
           if (multiModal && routingModes.indexOf(mode) >= 0 && travelMode !== mode) {
             setTravelMode(mode, false);
           }
-          try {
-            setOriginFromLatLon(origLat, origLon, "Start");
-            setDestFromLatLon(destLat, destLon, "Destination");
-          } catch (e) { return reject(e); }
-          waitFor(function() { return !!lastRoute; }, function() {
+          var plan;
+          whenRouteSettled(function(outcome, text) {
+            if (outcome !== 'done') return fail('no route: ' + (text || outcome));
+            // The user picked another end, or another mode, meanwhile.
+            if (plan !== navPlanSeq) return fail('no route: superseded');
+            if (over) return;
             try {
-              driveMode.enter(mode);
-              window.streetzimRouting.__lastEnteredMode = mode;
-              // Mirror what the mode-button click handler does to
-              // the go-row so the chrome agrees with the state.
-              Object.keys(modeBtns).forEach(function(m) {
-                if (m === mode) {
-                  modeBtns[m].classList.add("active-mode");
-                  modeBtns[m].textContent = szT('drive.exit_button', 'Exit');
-                } else {
-                  modeBtns[m].classList.add("hidden-mode");
-                }
-              });
-              resolve({ alreadyActive: false, mode: mode });
-            } catch (e) { reject(e); }
-          }, "lastRoute");
-        }, "graphReady");
+              if (!startDriveMode(mode)) return fail('navigation did not start: no geolocation');
+            } catch (e) {
+              return fail('navigation did not start: ' + (e && e.message));
+            }
+            over = true;
+            clearTimeout(cap);
+            window.streetzimRouting.__lastEnteredMode = mode;
+            resolve({ alreadyActive: false, mode: mode });
+          });
+          setOriginFromLatLon(origLat, origLon, "Start");
+          setDestFromLatLon(destLat, destLon, "Destination");
+          plan = navPlanSeq;
+        }
+        if (!graph) loadGraph();
+        withGraph();
       });
     }
   };

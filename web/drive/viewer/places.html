@@ -500,7 +500,7 @@ function szPlaceType(kind) {
   .near-wrap { position:relative; flex:1 1 auto; }
   #near-input {
     width:100%; padding:8px 28px 8px 12px; border-radius:10px;
-    border:1px solid var(--line); background:var(--card); color:var(--text);
+    border:1px solid var(--line); background:var(--card); color:var(--fg);
     /* 16 px: iOS Safari zooms into any focused input below that on a
        page that allows zooming (docs/mobile-browser-review.md §B5). */
     font:inherit; font-size:1rem;
@@ -511,7 +511,7 @@ function szPlaceType(kind) {
     background:transparent; border:none; color:var(--muted);
     font-size:18px; line-height:1; cursor:pointer; padding:2px 6px;
   }
-  #near-clear:hover { color:var(--text); }
+  #near-clear:hover { color:var(--fg); }
   /* "Limit to map area" toggle — appears when index.html has stashed
      a recent viewport in sessionStorage. Hard-filters results to the
      bbox so "bars near my neighborhood" is just zoom + chip. */
@@ -557,7 +557,7 @@ function szPlaceType(kind) {
   .sort-row .sort-btn {
     flex:0 0 auto; padding:4px 10px; border-radius:999px;
     border:1px solid var(--line); background:transparent;
-    color:var(--text); font:inherit; font-size:0.85rem; cursor:pointer;
+    color:var(--fg); font:inherit; font-size:0.85rem; cursor:pointer;
   }
   .sort-row .sort-btn.on {
     background:var(--accent); color:#fff; border-color:var(--accent);
@@ -573,7 +573,7 @@ function szPlaceType(kind) {
   .subfilter-row::-webkit-scrollbar { display:none; }
   .subfilter-row .sub-chip {
     flex:0 0 auto; padding:5px 11px; border-radius:999px;
-    border:1px solid var(--line); background:var(--card); color:var(--text);
+    border:1px solid var(--line); background:var(--card); color:var(--fg);
     font:inherit; font-size:0.8rem; cursor:pointer;
     white-space:nowrap;
   }
@@ -667,9 +667,10 @@ function szPlaceType(kind) {
   <label for="near-input" data-i18n="places.search_near">Search near</label>
   <div class="near-wrap">
     <input id="near-input" type="search" value="My location" data-sz-here data-i18n-code
+           role="combobox" aria-autocomplete="list" aria-controls="near-results" aria-expanded="false"
            autocomplete="off" autocapitalize="none" spellcheck="false">
     <button id="near-clear" type="button" aria-label="Clear" title="Reset to my location" data-i18n-aria-label="common.clear" data-i18n-title="places.reset_to_my_location">×</button>
-    <div id="near-results" role="listbox" hidden></div>
+    <div id="near-results" role="listbox" aria-label="Search near" data-i18n-aria-label="places.search_near" hidden></div>
   </div>
 </div>
 
@@ -680,7 +681,7 @@ function szPlaceType(kind) {
 </div>
 
 <div id="status" class="status">
-  <span id="status-text" class="count" data-i18n="places.loading_index">Loading places index…</span>
+  <span id="status-text" class="count" role="status" data-i18n="places.loading_index">Loading places index…</span>
 </div>
 
 <div id="subfilter-row" class="subfilter-row" hidden></div>
@@ -734,28 +735,14 @@ function withUiLang(url) {
   if (back) back.href = withUiLang(HERE + 'index.html');
 }
 
-// Categories surfaced as chips. Each maps to either a single
-// category-index slug (cheap one-fetch) or a subtype filter applied
-// to the broader `poi` index. Order matters — first chip wins
-// horizontal real-estate.
-// Categories shown as chips. Each chip's filter runs on top of the
-// category-index/<cat>.json records (cheap one-fetch).
-// We mix two selectors: (1) `subtypes` — always-include by subtype
-// (OpenMapTiles `class`/`subclass`). (2) `nameInclude` — broaden by
-// name when the record's type is only a generic bucket. OpenMapTiles
-// has a `museum` class, but older tilemaker-built ZIMs stored
-// tilemaker's raw OSM key instead (`tourism`, `amenity`, …; newer
-// builds store the subclass), and an attraction named "… Museum" is
-// only `attraction` — so the nameInclude fallback catches those
-// without inviting every random tourism POI into the Museums chip.
-// Category chips. `subtypes` matches `r.s` (record subtype). After the
-// Overture places merge, POI records have their subtype rewritten to
-// Overture's normalized category when OMT had a noisy bucket — so a
-// match like "museum" now catches everything correctly. We still keep
-// OSM/OMT fallbacks (tourism etc.) for ZIMs built without Overture.
-// Overture category strings follow a <noun>_<modifier> convention
-// (vietnamese_restaurant, coffee_shop, wine_store, …) — `includeRegex`
-// matches a regex against the subtype string for coarser buckets.
+// Categories shown as chips, in this order; each filters the records of
+// category-index/<cat>.json. `subtypes` matches `r.s` (the record's subtype:
+// Overture's category where the places were merged, else the OSM / OMT one,
+// so both are listed); `includeRegex` matches it more coarsely, as Overture
+// names them <noun>_<modifier> (vietnamese_restaurant, wine_store).
+// `nameInclude` adds records of a generic subtype by name: an attraction
+// named "... Museum" is only `attraction`, and older tilemaker-built ZIMs
+// stored the raw OSM key (`tourism`) instead of the subclass.
 // BEGIN chip-rules  (must equal cloud/chip_rules.py CHIP_RULES; enforced by
 // tests/chip_rules_js.test.mjs, so edit both together)
 const CATEGORIES = [
@@ -851,6 +838,10 @@ function saveRecent(entry) {
   let arr = loadRecents();
   // De-dup by (kind, value); promote the existing entry to the top.
   arr = arr.filter(e => !(e.kind === entry.kind && e.value === entry.value));
+  // Every pause in typing is a search: "chic", "chica", "chicago" are one
+  // entry that grows, not three that push the older ones out.
+  if (entry.kind === 'query' && arr[0] && arr[0].kind === 'query'
+      && entry.value.toLowerCase().startsWith(String(arr[0].value).toLowerCase())) arr.shift();
   arr.unshift(entry);
   arr = arr.slice(0, RECENT_LIMIT);
   try { localStorage.setItem(RECENT_KEY, JSON.stringify(arr)); }
@@ -1407,11 +1398,12 @@ const _mapConfigP = fetchJSON(HERE + 'map-config.json').catch(() => null);
     // Select the whole current label so the first keystroke replaces it.
     setTimeout(() => els.near.select(), 0);
   });
+  els.near.addEventListener('blur', () => { if (els.nearResults.hidden && !nearBusy) leaveNear(); });
   els.near.addEventListener('keydown', onNearKeydown);
   els.nearClear.addEventListener('click', clearNearCustom);
   // Clicking outside the dropdown closes it without resetting state.
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('.near-wrap')) hideNearResults();
+    if (!e.target.closest('.near-wrap')) leaveNear();
   });
   // "Map view" hand-off: stash the current result set in
   // sessionStorage and navigate to index.html. The viewer reads the
@@ -1453,15 +1445,19 @@ const _mapConfigP = fetchJSON(HERE + 'map-config.json').catch(() => null);
       showNearPlace(state.originLabel);
       reverseGeocodeFromViewport(lat, lon).then(name => {
         if (name && state.originMode === 'viewport') {
+          const untouched = els.near.value === state.originLabel;   // else it is being typed in
           state.originLabel = name;
-          showNearPlace(name);
+          if (untouched) showNearPlace(name);
         }
       }).catch(() => {});  // fallback stays as coord label
     }
   }
-  if (hash.cat) {
-    const def = CATEGORIES.find(c => c.id === hash.cat);
-    if (def) selectChip(def);
+  // By any id the chip has had (chipDefById: `restaurants` is Food & Drink's
+  // now), or one this map has no places for, which says so; an id no table
+  // knows is as if it were not there.
+  const linked = hash.cat ? chipDefById(hash.cat) || CATEGORIES.find(c => c.id === hash.cat) : null;
+  if (linked) {
+    selectChip(linked);
   } else if (hash.q) {
     onSearch();
   } else {
@@ -1591,6 +1587,7 @@ function selectChip(def) {
 // ---------- search ----------
 
 function onSearch() {
+  if (document.activeElement !== els.near) leaveNear();
   state.query = els.q.value.trim();
   // Sub-filter is scoped to the current query's result histogram.
   state.subFilter = null;
@@ -1634,16 +1631,10 @@ async function runChipQuery(def) {
   if (maybeFetchOriginFirst()) return;
   const seq = ++_querySeq;
   setStatus(szT('places.loading_chip', 'Loading {chip}…', { chip: chipInSentence(def) }), 'loading');
-  // Prefer the pre-filtered per-chip file if the ZIM was built with
-  // --split-find-chips. Otherwise fall back to loading the full OMT-
-  // bucket file + client-side filtering (legacy path; OOMs Chrome on
-  // Japan-sized ZIMs but works on smaller regions).
+  // The chip's own file where the ZIM has one, else the whole bucket,
+  // filtered here (legacy; too big for Chrome on Japan-sized ZIMs).
   // A merged chip (Food & Drink over a pre-merge ZIM's restaurants+cafes)
-  // has no manifest entry of its own, so look the geo meta up per backing
-  // source. Without this, chips[def.id] was undefined, isGeo() was false,
-  // and the clicked chip fell through to the legacy whole-bucket loader —
-  // which on a chip-split ZIM has no bucket to load, so the Find page hung
-  // with no request made at all.
+  // has no manifest entry of its own: look the geo meta up per source.
   const _srcIds = chipSourcesFor(def.id);
   const _allChips = (state.manifests.cat && state.manifests.cat.chips) || {};
   if (_srcIds.length > 1 && _srcIds.every(id => CHIP_SHARDS.isGeo(_allChips[id]))) {
@@ -1673,6 +1664,7 @@ async function runChipQuery(def) {
         records: rows.map(x => x.r),
         dists: rows.map(x => x.d),
         partial: parts.some(p => p.partial),
+        failed: parts.some(p => p.failed),
       });
       if (seq !== _querySeq) return;
       state.geoSubRecords = null;
@@ -1713,6 +1705,7 @@ async function runChipQuery(def) {
       records = await loadChipFile(def.id);
     } else {
       records = await loadCategory(def.cat);
+      const lost = records.error;
       // Legacy filter path.
       if (def.subtypes && def.subtypes.length) {
         const allowed = new Set(def.subtypes);
@@ -1728,6 +1721,7 @@ async function runChipQuery(def) {
           return false;
         });
       }
+      records.error = lost;
     }
   } catch (e) {
     if (seq !== _querySeq) return;
@@ -1742,11 +1736,12 @@ async function runChipQuery(def) {
     return;
   }
   if (seq !== _querySeq) return;  // superseded while loading
+  const error = records.error;
   // Stack the name filter on top if there's a query.
   if (state.query) {
     records = filterByName(records, state.query);
   }
-  applyResults(records);
+  applyResults(records, null, error && szT('places.chip_failed_error', 'Couldn\'t load ‘{chip}’: {error}', { chip: chipLabel(def), error: error.message }));
 }
 
 // Geo-sharded chips (cloud/chip_shards.py): fetch only the shards the
@@ -1865,29 +1860,39 @@ async function loadChipFile(chipId) {
   if (state.cache.cats.has('chip:' + chipId)) {
     return cacheKeep(state.cache.cats, 'chip:' + chipId, state.cache.cats.get('chip:' + chipId));
   }
-  // Sub-bucketed chips: the build emits chip-{id}-{NN}.json
-  // when chip-{id}.json would exceed 10 MB (Japan restaurants
-  // 164 MB, Canada shops 137 MB — both phone-fetchable but tight
-  // against iOS heap). Manifest's chips[id].sub_chunks lists the
-  // bucket suffixes; fan out parallel fetches, concatenate.
-  // A merged chip (Food & Drink over a pre-merge ZIM) is backed by more
-  // than one file; every other chip resolves to itself.
+  // A chip over 10 MB is in several files, chip-{id}-{NN}.json, their
+  // suffixes in the manifest's chips[id].sub_chunks; and a merged chip (Food
+  // & Drink over a pre-merge ZIM) has more than one source.
   const sources = chipSourcesFor(chipId);
-  const perSource = await Promise.all(sources.map(async (sid) => {
+  const files = sources.flatMap((sid) => {
     const meta = (state.manifests.cat &&
                   state.manifests.cat.chips &&
                   state.manifests.cat.chips[sid]) || {};
-    const subBuckets = Array.isArray(meta.sub_chunks) ? meta.sub_chunks : null;
-    if (subBuckets && subBuckets.length) {
-      const blobs = await Promise.all(subBuckets.map(suffix =>
-        fetchJSON(CAT + 'chip-' + sid + '-' + suffix + '.json')
-          .catch(() => [])));
-      return [].concat(...blobs);
-    }
-    return fetchJSON(CAT + 'chip-' + sid + '.json').catch(() => []);
-  }));
-  const data = [].concat(...perSource);
-  return cacheKeep(state.cache.cats, 'chip:' + chipId, data);
+    const subBuckets = Array.isArray(meta.sub_chunks) && meta.sub_chunks.length ? meta.sub_chunks : null;
+    return subBuckets ? subBuckets.map(suffix => CAT + 'chip-' + sid + '-' + suffix + '.json')
+                      : [CAT + 'chip-' + sid + '.json'];
+  });
+  const got = await fetchParts(files);
+  return got.lost ? got.records : cacheKeep(state.cache.cats, 'chip:' + chipId, got.records);
+}
+
+// The records of a list the ZIM keeps in several files, those that came
+// (with `error`, as streamLeaves, when some did not); throws when none did.
+// `lost`: one failed that may come the next time (not a 404). Then the list
+// must not be kept: a reader still opening the file refuses the first
+// requests, and the chip said "No matches" until the page was reloaded.
+async function fetchParts(urls) {
+  let failed = 0, lost = false, error = null;
+  const parts = await Promise.all(urls.map(u => fetchJSON(u).catch((e) => {
+    failed++;
+    error = e;
+    if (!/HTTP 404/.test(e && e.message)) lost = true;
+    return [];
+  })));
+  if (failed && failed === urls.length) throw error;
+  const records = [].concat(...parts);
+  if (error) records.error = error;
+  return { records, lost };
 }
 
 async function runNameQuery(q) {
@@ -1914,16 +1919,18 @@ async function runNameQuery(q) {
       } catch (e) {
         // Keep what targeting found rather than leaving "Searching…" up.
         if (!alive()) return;
+        hits.error = hits.error || e;
       }
     }
     const uniq = new Map();
     for (const rec of hits) uniq.set(`${rec.n}@${rec.a},${rec.o}`, rec);
-    applyResults([...uniq.values()]);
+    applyResults([...uniq.values()], null, hits.error && indexFailedText(hits.error));
     return;
   }
 
   const prefixes = prefixesFor(q);
   let merged = [];
+  let error = null;
   const seen = new Map();
   for (const p of prefixes) {
     // Skip prefixes the manifest has nothing for. expandPrefix
@@ -1936,9 +1943,11 @@ async function runNameQuery(q) {
       chunk = await loadChunk(p);
     } catch (e) {
       // Single missing chunk shouldn't kill the whole query.
+      error = e;
       continue;
     }
     if (seq !== _querySeq) return;  // superseded while loading
+    if (chunk.error) error = chunk.error;
     for (const rec of chunk) {
       // Substring match across name + subtype.
       const k = `${rec.n}@${rec.a},${rec.o}`;
@@ -1946,7 +1955,13 @@ async function runNameQuery(q) {
     }
   }
   if (seq !== _querySeq) return;
-  applyResults(merged);
+  applyResults(merged, null, error && indexFailedText(error));
+}
+
+// Part of the index did not arrive: what was found, or not, is not the map's
+// whole answer.
+function indexFailedText(e) {
+  return szT('places.index_failed', 'Couldn\'t load the search index: {error}', { error: e && e.message });
 }
 
 function filterByName(records, q) {
@@ -2250,9 +2265,7 @@ function mapHashFor(r, here) {
 // Chunk key for a word — MUST match the writer's `prefix_key` in
 // cloud/search_shards.py (and `keyFor` in index.html): Latin-leading words
 // use their first two ASCII-alnum chars (anything else → '_'),
-// non-ASCII first chars bucket into 'u' + hex codepoint. The previous
-// `q.slice(0, 2)` never matched the writer for accented, CJK, or
-// punctuation-leading names, so those searches returned nothing.
+// non-ASCII first chars bucket into 'u' + hex codepoint.
 function prefixKeyFor(word) {
   if (!word) return '__';
   const c0 = word.codePointAt(0);
@@ -2312,10 +2325,9 @@ function searchLeavesFor(q, opts) {
   return out;
 }
 
-// Fetch leaves in order, filtering as each arrives, and stop once we have
-// enough. The map page has had this since "san " OOM'd iOS Safari; this
-// page still concatenated every leaf, which is why the Find page was the
-// worse of the two on a hot prefix.
+// Fetch leaves in order, filtering as each arrives, and stop with enough
+// (holding them all ran phones out of memory on a hot prefix). The matches
+// carry `error`, the last one of a leaf that did not arrive.
 async function streamLeaves(leaves, q, seqCheck) {
   const qn = foldText(q);
   // Address leaves are only in `leaves` when searchLeavesFor decided the
@@ -2330,7 +2342,7 @@ async function streamLeaves(leaves, q, seqCheck) {
     while (i < leaves.length && matches.length < MAX_MATCHES) {
       const name = leaves[i++];
       let chunk;
-      try { chunk = await fetchJSON(DATA + name + '.json'); } catch (e) { continue; }
+      try { chunk = await fetchJSON(DATA + name + '.json'); } catch (e) { matches.error = e; continue; }
       if (seqCheck && !seqCheck()) return;
       for (const rec of chunk) {
         if (!includeAddrs && rec.t === 'addr') continue;
@@ -2390,19 +2402,17 @@ function stashResultsForMap(label) {
   }
 }
 
-function applyResults(records, geo) {
+function applyResults(records, geo, failed) {
+  // `failed`: said with the count, or in place of "No matches", when part of
+  // the index did not arrive.
+  state.loadFailed = failed;
   // `geo`: set for geo-sharded chips — records are already scoped to the
   // map area (with fallback) and capped to the nearest matches.
   state.geo = geo || null;
   state.geoBase = state.geo;
-  // Hard-filter to the map's last viewport when the user opted in.
-  // Done before sort/cap so distance + count reflect the filtered set.
-  // Auto-fallback: if the bbox filter would leave zero results,
-  // expand to the unfiltered set instead of showing "0 matches".
-  // The user has the toggle ticked by default; we don't want them
-  // to think there's nothing in their area when there's just nothing
-  // *of this type* in their immediate viewport — better to surface
-  // what's around the city/region.
+  // Keep to the map's last view when that is ticked (as it is by default),
+  // before the sort and the cap, so distances and the count fit it. With
+  // nothing in view, show what is around it rather than "0 matches".
   let filteredOut = 0;
   let autoExpanded = false;
   if (geo) {
@@ -2578,11 +2588,15 @@ function _sortAndShow(records, histogramRecords) {
   }
   // The full stop is the language's: none in Thai, 。 in Chinese.
   countLine = szT('places.status_sentence', '{text}.', { text: countLine });
+  const failed = !state.geo ? state.loadFailed
+    : state.geo.failed && szT('places.chip_failed', 'Couldn\'t load ‘{chip}’.', { chip: chipLabel(state.chip) });
+  if (failed) countLine += ' — ' + failed;
   state._statusBase = countLine;  // applyStatusNote rebuilds from this
   if (state.originMode === 'none' && state.originNote) {
     countLine += ' — ' + state.originNote;
   }
-  setStatus(countLine, state.results.length ? 'done' : 'empty');
+  if (failed && !state.results.length) setStatus(failed, 'error');
+  else setStatus(countLine, state.results.length ? 'done' : 'empty');
   // Show the sort row only when there's a meaningful number to sort.
   if (els.sortRow) {
     els.sortRow.hidden = state.results.length < 2;
@@ -2683,23 +2697,11 @@ function renderResults() {
     const dirA = document.createElement('a');
     dirA.className = 'primary';
     dirA.textContent = szT('place.directions', 'Directions');
-    // If we already have the user's location (from the sort-by-distance
-    // toggle), pass it as `origin=…` so the viewer's routing panel can
-    // fill both endpoints up front instead of forcing the user to tap
-    // the GPS button and wait for a second fix.
-    // Use the runtime-computed `HERE` (line ~146) instead of static
-    // `../index.html` or bare `index.html`. The two hosting paths
-    // disagree on what the right base is:
-    //   - Firebase PWA serves places at `/drive/viewer/places/`
-    //     (trailingSlash:true) → relative `index.html` resolves to
-    //     `/drive/viewer/places/index.html` (404). `../index.html`
-    //     works here but…
-    //   - Kiwix Desktop / iOS Kiwix serve places.html at the ZIM
-    //     root → `../index.html` is OUT OF BOUNDS (zimcheck failure
-    //     on every shipped ZIM). Bare `index.html` works here.
-    // HERE = location.pathname stripped of the trailing filename,
-    // so HERE + 'index.html' resolves correctly on both: PWA gets
-    // `/drive/viewer/index.html`, Kiwix gets `<zim-root>/index.html`.
+    // With the user's location known, pass it as `origin=...`: the routing
+    // panel then has both ends and no second fix to wait for.
+    // HERE, not a relative link: the page is at /drive/viewer/places/ on the
+    // PWA and at the ZIM's root in Kiwix, where `../index.html` is out of
+    // bounds (zimcheck refuses it).
     let href = HERE + 'index.html#dest=' + r.a + ',' + r.o
              + '&label=' + encodeURIComponent(r.n || '');
     // Only a real GPS fix may ride along as origin — index.html labels
@@ -2828,7 +2830,8 @@ function requestGPS() {
       state.originMode = 'gps';
       state.originLabel = myLocationLabel();
       state.originNote = '';
-      showNearHere();
+      // Not over what is being typed there: a place to search near instead.
+      if (els.nearResults.hidden && !nearBusy) leaveNear();
       rerunQuery();
     },
     failed,
@@ -2869,15 +2872,32 @@ function hideNearResults() {
   nearCandidates = [];
   els.nearResults.hidden = true;
   els.nearResults.replaceChildren();
+  els.near.setAttribute('aria-expanded', 'false');
+  els.near.removeAttribute('aria-activedescendant');
+  nearBusy = false;
 }
 
-function renderNearResults(cands, activeIdx) {
+// Close the list; and the field, once left, says where the search is near
+// again, not what was typed there and not picked.
+function leaveNear() {
+  hideNearResults();
+  if (document.activeElement === els.near) return;
+  if (state.originMode === 'gps' || state.originMode === 'none') showNearHere();
+  else showNearPlace(state.originLabel);
+}
+
+function renderNearResults(cands, activeIdx, error) {
+  nearBusy = false;
   els.nearResults.replaceChildren();
+  els.near.setAttribute('aria-expanded', 'true');
+  els.near.removeAttribute('aria-activedescendant');
   if (!cands.length) {
     const msg = document.createElement('div');
     msg.className = 'near-result';
     msg.style.color = 'var(--muted)';
-    msg.textContent = szT('places.no_matches', 'No matches.');
+    msg.setAttribute('role', 'option');
+    msg.setAttribute('aria-disabled', 'true');
+    msg.textContent = error ? indexFailedText(error) : szT('places.no_matches', 'No matches.');
     els.nearResults.appendChild(msg);
     els.nearResults.hidden = false;
     return;
@@ -2885,7 +2905,9 @@ function renderNearResults(cands, activeIdx) {
   cands.forEach((c, i) => {
     const row = document.createElement('div');
     row.className = 'near-result' + (i === activeIdx ? ' active' : '');
+    row.id = 'near-result-' + i;
     row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', i === activeIdx ? 'true' : 'false');
     const nameEl = document.createElement('div');
     nameEl.textContent = szFirstName(c.n) || szT('common.unnamed', '(unnamed)');
     row.appendChild(nameEl);
@@ -2903,6 +2925,16 @@ function renderNearResults(cands, activeIdx) {
     els.nearResults.appendChild(row);
   });
   els.nearResults.hidden = false;
+  if (cands[activeIdx]) els.near.setAttribute('aria-activedescendant', 'near-result-' + activeIdx);
+}
+
+// The arrows moved the choice: keep it in sight. The list scrolls, and they
+// went on below its edge.
+function moveNearActive(to) {
+  nearActive = to;
+  renderNearResults(nearCandidates, nearActive);
+  const row = els.nearResults.children[nearActive];
+  if (row) row.scrollIntoView({ block: 'nearest' });
 }
 
 // Add a record to `list` once per name and point (`seen`: key -> index).
@@ -2920,9 +2952,11 @@ let nearCandidates = [];
 
 let _nearSeq = 0;
 let nearTimer;
+let nearBusy = false;    // a list for what was typed is on its way
 
 function queueNearInput() {
   hideNearResults();
+  nearBusy = true;
   nearTimer = setTimeout(onNearInput, 180);
 }
 
@@ -2933,25 +2967,18 @@ async function onNearInput() {
   // Still the untouched "My location" entry: nothing to look up.
   const here = els.near.hasAttribute('data-sz-here') && els.near.value === myLocationLabel();
   if (!here) els.near.removeAttribute('data-sz-here');
-  if (q.length < 2 || here) { hideNearResults(); return; }
+  if (q.length < 2 || here) { leaveNear(); return; }
   const seq = ++_nearSeq;
   const alive = () => seq === _nearSeq;
   const seen = new Map();
   const matches = [];
+  let error = null;
   const needle = q.toLowerCase();
 
-  // Same targeted path the name search (#q) uses — see runNameQuery.
-  // This input used to walk prefixesFor() -> expandPrefix() -> one
-  // awaited loadChunk() per leaf, serially. On a dense region that is
-  // hundreds of sequential round-trips for a single city name: "Chicago"
-  // expands to 465 leaves on midwest-us, "Cancun" to 1161 on mexico, and
-  // the dropdown took ~40 s to appear while the same ZIM's #q box
-  // answered the same word instantly. Measured leaf counts split cleanly
-  // at the 15 s browser-gate budget -- Denver 353, Chicago 465, Boston
-  // 475, Bangkok 938, Cancun 1161 all timed out; Sydney 1, Tokyo 95,
-  // Dubai 98, Buenos Aires 113, Istanbul 135, Seattle 250 all rendered.
-  // Total bytes did not predict it (Bangkok 1.1 MB failed, Seattle
-  // 0.6 MB passed) -- the count of serial fetches did.
+  // The same targeted path as the name search (#q), see runNameQuery. The
+  // whole prefix, one awaited chunk after another, is hundreds of round
+  // trips on a dense region ("Chicago" 465 leaves, "Cancun" 1161): the list
+  // took ~40 s to appear.
   const targetedLeaves = searchLeavesFor(q);
   if (targetedLeaves) {
     let hits = await streamLeaves(targetedLeaves, q, alive);
@@ -2969,6 +2996,7 @@ async function onNearInput() {
         if (!alive()) return;             // keep what targeting found
       }
     }
+    error = hits.error;
     for (const r of hits) {
       if (!r.n) continue;
       addOnce(matches, seen, `${r.n}|${r.a}|${r.o}`, r);
@@ -2976,7 +3004,7 @@ async function onNearInput() {
   } else {
     // Legacy whole-prefix path, for ZIMs built without a character split.
     const prefixes = prefixesFor(q);
-    if (!prefixes.length) { hideNearResults(); return; }
+    if (!prefixes.length) { leaveNear(); return; }
     for (const p of prefixes) {
       // Skip prefixes the manifest has nothing for. expandPrefix
       // covers the unsplit / hot-split / recursive-split layouts,
@@ -2984,8 +3012,9 @@ async function onNearInput() {
       // Midwest's `ch` prefix.
       if (!expandPrefix(p).length) continue;
       let chunk;
-      try { chunk = await loadChunk(p); } catch { continue; }
+      try { chunk = await loadChunk(p); } catch (e) { error = e; continue; }
       if (!alive()) return;
+      if (chunk.error) error = chunk.error;
       for (const r of chunk) {
         if (!r.n) continue;
         const lower = r.n.toLowerCase();
@@ -3010,7 +3039,7 @@ async function onNearInput() {
   });
   nearCandidates = matches.slice(0, 12);
   nearActive = nearCandidates.length ? 0 : -1;
-  renderNearResults(nearCandidates, nearActive);
+  renderNearResults(nearCandidates, nearActive, error);
 }
 
 function onNearKeydown(e) {
@@ -3021,12 +3050,10 @@ function onNearKeydown(e) {
   if (els.nearResults.hidden) return;
   if (e.key === 'ArrowDown') {
     e.preventDefault();
-    nearActive = Math.min(nearCandidates.length - 1, nearActive + 1);
-    renderNearResults(nearCandidates, nearActive);
+    moveNearActive(Math.min(nearCandidates.length - 1, nearActive + 1));
   } else if (e.key === 'ArrowUp') {
     e.preventDefault();
-    nearActive = Math.max(0, nearActive - 1);
-    renderNearResults(nearCandidates, nearActive);
+    moveNearActive(Math.max(0, nearActive - 1));
   } else if (e.key === 'Enter') {
     e.preventDefault();
     if (nearActive >= 0 && nearCandidates[nearActive]) {
@@ -3040,14 +3067,9 @@ function pickNearResult(r) {
   state.originMode = 'custom';
   state.originLabel = szFirstName(r.n);
   showNearPlace(szFirstName(r.n));
-  // When the user explicitly pins a near-origin, drop the
-  // "Limit to map area" filter. The implicit viewport from
-  // index.html is almost certainly stale relative to the user's
-  // new choice (e.g. user types "Cancún" while map is parked on
-  // Caribbean center → otherwise mapArea filter strips all
-  // Mexican results and we surface 600+ km Cayman gas stations
-  // as "nearest to Cancún"). The user can re-tick the box to
-  // re-engage map-area filtering.
+  // A place picked to search near drops "Limit to map area": the map's
+  // last view is likely elsewhere ("Cancún" picked with the map on the
+  // Caribbean left only places 600 km away). Ticking the box brings it back.
   if (state.mapAreaOn) {
     state.mapAreaOn = false;
     if (els.mapAreaCheck) els.mapAreaCheck.checked = false;
@@ -3064,12 +3086,6 @@ function clearNearCustom() {
   hideNearResults();
   requestGPS();
 }
-
-// No-op shim — the GPS toggle is gone from the UI but we keep the
-// symbol so any deep-link code that still references onGpsToggle()
-// doesn't explode. Real origin-selection is in requestGPS +
-// pickNearResult above.
-function onGpsToggle() { /* intentionally empty */ }
 
 // ---------- data loading ----------
 
@@ -3134,10 +3150,8 @@ async function loadChunk(prefix) {
   if (leaves.length === 0) {
     return cacheKeep(state.cache.chunks, prefix, []);
   }
-  const blobs = await Promise.all(leaves.map(name =>
-    fetchJSON(DATA + name + '.json').catch(() => [])));
-  const merged = [].concat(...blobs);
-  return cacheKeep(state.cache.chunks, prefix, merged);
+  const got = await fetchParts(leaves.map(name => DATA + name + '.json'));
+  return got.lost ? got.records : cacheKeep(state.cache.chunks, prefix, got.records);
 }
 
 async function loadCategory(slug) {
@@ -3176,8 +3190,13 @@ async function loadCategory(slug) {
         bbox: (state.mapAreaOn && v) ? { s: v.s, w: v.w, n: v.n, e: v.e } : null,
         k: 300,
         fallbackToNearest: true,
-      }).catch(() => null);
-      if (res && res.records) return cacheKeep(state.cache.cats, slug, res.records);
+      });
+      if (res.failed) {
+        const lost = new Error('the category index could not be loaded');
+        if (!res.records.length) throw lost;
+        res.records.error = lost;
+      }
+      return res.records;          // around this point only; the shards are cached
     }
   }
   const data = await fetchJSON(CAT + slug + '.json');

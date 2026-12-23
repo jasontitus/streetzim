@@ -19,8 +19,13 @@
   // The dense typed-array version that lived here OOM'd on long
   // routes (Tokyo→Oita, Tehran→Baghdad) — see the sparse-state
   // comment on findRouteSpatialFiltered.
-  async function findRouteSpatial(startNode, endNode) {
-    return findRouteSpatialFiltered(startNode, endNode, false);
+  // `run` is one route's state, as ctx in the worker: `bailed` is set when
+  // the latest pass hit its pop budget (as opposed to exhausting the open
+  // set), and cancelled() is true once a newer route, or the user, has
+  // stopped this one. A cancelled pass returns null with `bailed` false, so
+  // no further pass starts.
+  async function findRouteSpatial(startNode, endNode, run) {
+    return findRouteSpatialFiltered(startNode, endNode, false, run);
   }
 
   // Highway-tier ordinals (motorway, motorway_link, trunk, trunk_link,
@@ -154,8 +159,7 @@
   // route..." with no animation and no elapsed-time clock, and
   // assumed it had hung. Now the panel ticks every 100 ms with a
   // braille-spinner frame, the running pops/cells count, the
-  // elapsed seconds, and (after 3s) a heuristic ETA derived from
-  // the crow-fly distance. The timer is started by
+  // elapsed seconds. The timer is started by
   // computeAndDrawRoute and cleared once the result lands or
   // fails.
   var __routeStatusTimer = null;
@@ -168,7 +172,7 @@
   // Stage transitions come from the worker's route-progress
   // messages (see _routingWorkerOnMessage). On main-thread fallback
   // we just show the indeterminate bar without label transitions.
-  function startRouteProgressIndicator(crowKm) {
+  function startRouteProgressIndicator() {
     if (__routeStatusTimer) clearInterval(__routeStatusTimer);
     __routeStatusStart = performance.now();
     var s = document.getElementById('routing-status');
@@ -217,7 +221,7 @@
   // Falls back to single-pass full A* if either endpoint can't reach
   // a highway-adjacent node within `maxBfs`. See cloud/route_cli.py
   // for the same algorithm in Python (used as the differential test).
-  async function findRouteSpatialTwoPass(startNode, endNode) {
+  async function findRouteSpatialTwoPass(startNode, endNode, run) {
     var hwSrc = await findNearestHighwayNode(startNode, 5000);
     var hwDst = await findNearestHighwayNode(endNode, 5000);
     if (hwSrc === null || hwDst === null) {
@@ -226,7 +230,7 @@
 
     var legA = (startNode === hwSrc)
       ? null
-      : await findRouteSpatialFiltered(startNode, hwSrc, /*highwayOnly=*/false);
+      : await findRouteSpatialFiltered(startNode, hwSrc, /*highwayOnly=*/false, run);
     if (legA === null && startNode !== hwSrc) return null;
     // Compact cells between phases. Phase A only needs the cells
     // around the start; Phase B will use mid-country cells. Holding
@@ -235,13 +239,13 @@
 
     var legB = (hwSrc === hwDst)
       ? null
-      : await findRouteSpatialFiltered(hwSrc, hwDst, /*highwayOnly=*/true);
+      : await findRouteSpatialFiltered(hwSrc, hwDst, /*highwayOnly=*/true, run);
     if (legB === null && hwSrc !== hwDst) return null;
     if (graph && typeof graph.compact === 'function') graph.compact(4);
 
     var legC = (hwDst === endNode)
       ? null
-      : await findRouteSpatialFiltered(hwDst, endNode, /*highwayOnly=*/false);
+      : await findRouteSpatialFiltered(hwDst, endNode, /*highwayOnly=*/false, run);
     if (legC === null && hwDst !== endNode) return null;
 
     return concatenateLegs([legA, legB, legC]);
@@ -288,7 +292,18 @@
       // join nodes (the join node ends one leg and starts the next).
       var startIdx = (coords.length > 0) ? 1 : 0;
       for (var k = startIdx; k < leg.coords.length; k++) coords.push(leg.coords[k]);
-      for (var r = 0; r < leg.roads.length; r++) roads.push(leg.roads[r]);
+      for (var r = 0; r < leg.roads.length; r++) {
+        // The road at the join is one road, as in the worker: the turn list
+        // must not announce "continue on X" onto the road it is already on.
+        var road = leg.roads[r];
+        var last = roads.length ? roads[roads.length - 1] : null;
+        if (last && last.nameIdx === road.nameIdx && last.flags === road.flags) {
+          last.distM += road.distM;
+          last.cls1 = road.cls1;
+        } else {
+          roads.push(road);
+        }
+      }
       distance += leg.distance;
       time += leg.time;
     }
@@ -349,7 +364,7 @@
   // tight pop budget first; on bail, retry with a greedy weight.
   // Easy routes get a guaranteed-optimal answer; hard routes still
   // get a suboptimal-but-found answer instead of crashing the page.
-  async function findRouteSpatialFiltered(startNode, endNode, highwayOnly) {
+  async function findRouteSpatialFiltered(startNode, endNode, highwayOnly, run) {
     // Skip the optimal pass for very long highway legs. Toronto→Vancouver
     // (3360 km crow-fly) measured 134 s on highway-only optimal making
     // ~150 pops/sec before bailing at 50 k pops, then phase 2 (greedy)
@@ -378,12 +393,12 @@
       var optimal = await findRouteSpatialAStar(
         startNode, endNode, highwayOnly,
         /*greedy*/ 1.0,
-        /*popLimit*/ highwayOnly ? 50000 : 200000);
+        /*popLimit*/ highwayOnly ? 50000 : 200000, run);
       if (optimal) return optimal;
       // Exhausted the open set without bailing: the destination is
       // unreachable and a weighted re-run can't change that (same rule
       // as the worker).
-      if (!__mainThreadBailed) return null;
+      if (!run.bailed) return null;
     }
     if (!highwayOnly) {
       // Same chain as the worker (routing-worker.js
@@ -391,16 +406,16 @@
       // A* ×1.25 (what the old 80 km/h heuristic effectively was, and
       // what converges on 200–500 km pairs), then greedy ×1.875. The
       // Map-based state here keeps the old budgets: 200k / 200k / 400k.
-      if (await destComponentClosedMain(startNode, endNode)) {
-        __mainThreadBailed = false;
+      if (await destPocketMain(startNode, endNode, run)) {
+        run.bailed = false;
         debugStats('destination pocket closed — unreachable', 0);
         return null;
       }
       if (!skipWeighted) {
         var weighted = await findRouteSpatialAStar(
-          startNode, endNode, highwayOnly, /*greedy*/ 1.25, /*popLimit*/ 200000);
+          startNode, endNode, highwayOnly, /*greedy*/ 1.25, /*popLimit*/ 200000, run);
         if (weighted) return weighted;
-        if (!__mainThreadBailed) return null;
+        if (!run.bailed) return null;
       }
     }
     // Both bounded passes bailed (or the optimal pass was skipped) —
@@ -409,42 +424,60 @@
     return findRouteSpatialAStar(
       startNode, endNode, highwayOnly,
       /*greedy*/ highwayOnly ? 2.0 : 1.875,
-      /*popLimit*/ highwayOnly ? 100000 : 400000);
+      /*popLimit*/ highwayOnly ? 100000 : 400000, run);
   }
 
-  // Set when the most recent main-thread A* pass hit its pop budget
-  // (as opposed to exhausting the open set). Mirrors ctx.bailed in
-  // the worker so the fallback engine follows the same strategy chain.
-  var __mainThreadBailed = false;
-
-  // Mirrors routing-worker.js destComponentClosed exactly: bounded
-  // forward BFS from the destination; if it exhausts before 20k nodes
-  // without touching the origin, the pocket is "closed" only when no
-  // drivable edge enters it from outside (scanning the cells the
-  // pocket touches) — a one-way sink or parking loop has a tiny
-  // forward component but is enterable and must still route.
-  async function destComponentClosedMain(startNode, endNode) {
-    var LIMIT = 20000;
-    var seen = new Set([endNode]);
-    var queue = [endNode], head = 0;
-    var cids = new Set();
+  // The nodes a car can reach from `node` (a Set), when they are few and
+  // `other` is not one of them; else null, also for a cancelled run.
+  async function smallReach(node, other, run) {
+    var LIMIT = 20000;                 // the worker's DEST_COMPONENT_LIMIT
+    var seen = new Set([node]);
+    var queue = [node], head = 0;
     while (head < queue.length) {
-      if (seen.size >= LIMIT) return false;
+      // The page draws, and a newer route can stop this one.
+      if ((head & 1023) === 1023) await new Promise(function(r) { setTimeout(r, 0); });
+      if (seen.size >= LIMIT || run.cancelled()) return null;
       var cur = queue[head++];
-      if (cur === startNode) return false;
-      var cid = graph._index.cellForNode(cur);
-      if (cid >= 0) cids.add(cid);
+      if (cur === other) return null;
       var edges = await graph.edgesOfNode(cur);
       for (var i = 0; i < edges.length; i++) {
         var e = edges[i];
         if (isNoMotor(e[4]) || (e[1] >>> 24) === 0) continue;
-        if (!seen.has(e[0])) {
-          seen.add(e[0]); queue.push(e[0]);
-          if (seen.size >= LIMIT) return false;
-        }
+        if (!seen.has(e[0])) { seen.add(e[0]); queue.push(e[0]); }
       }
     }
-    if (seen.has(startNode)) return false;
+    return seen;
+  }
+
+  // The same check as routing-worker.js destComponentClosed, for cars:
+  // the pocket (a Set) the destination is in when nothing leads into it,
+  // else null. A small forward reach without the origin is "closed" only when
+  // no drivable edge enters it from outside (scanning the cells the pocket
+  // touches and their neighbours) — a one-way sink or parking loop has a
+  // tiny forward component but is enterable and must still route.
+  async function destPocketMain(startNode, endNode, run) {
+    var seen = await smallReach(endNode, startNode, run);
+    if (!seen) return null;
+    var cids = new Set();
+    seen.forEach(function(n) {
+      var cid = graph._index.cellForNode(n);
+      if (cid >= 0) cids.add(cid);
+    });
+    // An edge lives in its source node's cell, so an entrance from across a
+    // cell boundary is in a neighbouring cell: scan those too.
+    var idx = graph._index;
+    if (idx.cellScale > 0) {
+      Array.from(cids).forEach(function(c) {
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            var la = idx.cellLatIdx[c] + dy, lo = idx.cellLonIdx[c] + dx;
+            var nid = idx.cellForCoords(Math.round((la + 0.5) * 1e7 / idx.cellScale),
+                                        Math.round((lo + 0.5) * 1e7 / idx.cellScale));
+            if (nid >= 0) cids.add(nid);
+          }
+        }
+      });
+    }
     var cidList = Array.from(cids);
     for (var ci = 0; ci < cidList.length; ci++) {
       var cell = await graph._ensureCell(cidList[ci]);
@@ -457,16 +490,70 @@
         for (var pe = pAdj[pl]; pe < pEnd; pe++) {
           if (!seen.has(pEdges[pe * 5])) continue;
           if (isNoMotor(pEdges[pe * 5 + 4]) || (pEdges[pe * 5 + 1] >>> 24) === 0) continue;
-          return false;  // an entrance from outside the pocket
+          return null;   // an entrance from outside the pocket
         }
       }
     }
-    return true;
+    return seen;
+  }
+
+  // As routing-worker.js resnapPast: the picked point (`query`) snapped again
+  // outside `pocket`, and outside every further pocket a new snap lands in
+  // (`pocketOf`), when that vertex is about as close as the old one: a tap on
+  // a ferry-only island stays "no route". Else null.
+  async function resnapPast(query, mode, pocket, oldNode, pocketOf) {
+    var old = await graph.nodeCoordsE7(oldNode);
+    var oldM = haversine(query.lat, query.lon, old[0] / 1e7, old[1] / 1e7);
+    for (var tries = 0; tries < 3; tries++) {
+      var alt = await graph.snapNearestNode(Math.round(query.lat * 1e7), Math.round(query.lon * 1e7), mode, pocket);
+      if (!alt || haversine(query.lat, query.lon, alt.lat, alt.lon) > oldM * 1.5 + 500) return null;
+      var next = await pocketOf(alt.node);
+      if (!next) return alt;
+      next.forEach(function(n) { pocket.add(n); });
+    }
+    return null;
+  }
+
+  // As routing-worker.js findRoute: a route; when there is none because an
+  // end was snapped into a sealed pocket (a road stub the extract cut off),
+  // that end is snapped again outside it (`picks`: the points picked), and
+  // the route says where it now starts or ends (startMoved / endMoved).
+  // `search(startNode, endNode)` is one whole search.
+  async function findRoutePastPockets(startNode, endNode, picks, run, search) {
+    var r = await search(startNode, endNode);
+    if (r || run.cancelled()) return r;
+    var movedEnd = null;
+    if (picks.dest) {
+      var pocket = await destPocketMain(startNode, endNode, run);
+      movedEnd = pocket && await resnapPast(picks.dest, 'dest', pocket, endNode,
+        function(n) { return destPocketMain(startNode, n, run); });
+      if (movedEnd && !run.cancelled()) {
+        endNode = movedEnd.node;
+        run.noTwoPass = true;
+        r = await search(startNode, endNode);
+        if (r) { r.endMoved = movedEnd; return r; }
+      }
+    }
+    if (picks.origin && !run.cancelled()) {
+      var reach = await smallReach(startNode, endNode, run);
+      var movedStart = reach && await resnapPast(picks.origin, 'origin', reach, startNode,
+        function(n) { return smallReach(n, endNode, run); });
+      if (movedStart && !run.cancelled()) {
+        run.noTwoPass = true;
+        r = await search(movedStart.node, endNode);
+        if (r) {
+          r.startMoved = movedStart;
+          if (movedEnd) r.endMoved = movedEnd;
+        }
+      }
+    }
+    return r;
   }
 
   async function findRouteSpatialAStar(startNode, endNode, highwayOnly,
-                                        GREEDY_WEIGHT, POP_LIMIT) {
-    __mainThreadBailed = false;
+                                        GREEDY_WEIGHT, POP_LIMIT, run) {
+    run.bailed = false;
+    if (run.cancelled()) return null;
     var endCoords = await graph.nodeCoordsE7(endNode);
     var endLat = endCoords[0] / 1e7;
     var endLon = endCoords[1] / 1e7;
@@ -508,11 +595,14 @@
       }
       if (performance.now() - lastYield > 50) {
         await new Promise(function(r) { setTimeout(r, 0); });
+        // The page has had its turn: it may have stopped this route (a
+        // field was opened) or asked for a newer one.
+        if (run.cancelled()) return null;
         lastYield = performance.now();
       }
       if (pops > POP_LIMIT) {
         debugStats(label + ' BAIL (pop limit ' + POP_LIMIT + ')', pops);
-        __mainThreadBailed = true;
+        run.bailed = true;
         return null;  // caller decides next step
       }
       if (current === endNode) break;

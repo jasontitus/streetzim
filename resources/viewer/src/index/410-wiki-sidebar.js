@@ -17,10 +17,16 @@ function initWikiSidebar(map, config) {
 
   var active = false;
   var debounceTimer = null;
-  var wdCache = {};
+  // The page's Wikidata chunks (400, initWikidataPopups).
+  var wdCache = map._wdCache, fetchWdChunk = map._fetchWdChunk, getWdPrefix = map._getWdPrefix;
   var wikiPulseMarker = null;
   var pulseTimeout = null;
   var staleView = false; // true after flying to an item (list is stale)
+  // What the panel shows, counted: a list from the geo-index, a tile scan or
+  // an entry's detail each take a number, and one still waiting for its chunks
+  // gives way to a newer one (or to the panel being closed). Else a slower
+  // earlier scan drew the wrong viewport's list, over the detail being read.
+  var _wikiScanSeq = 0;
 
   // With packs and a Wikipedia in the map language: "Only <language>
   // articles" under the header (100, wiki-yours). A map without packs has
@@ -58,8 +64,9 @@ function initWikiSidebar(map, config) {
           WIKI_GEO_INDEX = m;
           WIKI_GEO_QID = {};
           for (var t in m) { var q = m[t] && m[t][3]; if (q) WIKI_GEO_QID[q] = t; }
-          // Fill a panel the user opened while we were still loading.
-          if (active) updateSidebarFromGeo();
+          // Fill a panel the user opened while we were still loading,
+          // unless an entry's detail is showing.
+          if (active && !staleView) updateSidebarFromGeo();
           return;
         }
         retryWikiGeoIndex();
@@ -125,6 +132,27 @@ function initWikiSidebar(map, config) {
     _wikiMarkers = [];
   }
 
+  // An entry's detail takes the list's place: no list on its way may replace
+  // it. (A pan just before the tap has its rebuild waiting, 400 ms.)
+  function leaveList() {
+    staleView = true;
+    refreshBar.style.display = 'block';
+    clearTimeout(debounceTimer);
+    return ++_wikiScanSeq;
+  }
+
+  // A row acts as a button, from the keyboard too.
+  function rowButton(div, fn) {
+    div.tabIndex = 0;
+    div.setAttribute('role', 'button');
+    div.addEventListener('click', fn);
+    div.addEventListener('keydown', function(e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      fn();
+    });
+  }
+
   // Fly to a geo item, drop a pulse marker, and show its in-panel detail.
   function flyAndDetail(it) {
     // Mark the nearby list stale: we're flying to a specific item, so the
@@ -132,8 +160,7 @@ function initWikiSidebar(map, config) {
     // (which would wipe the detail we render below and shrink the panel to the
     // few items now in view). The list-item click set this, but marker clicks
     // did not — so a marker tap lost its detail and the panel collapsed.
-    staleView = true;
-    if (refreshBar) refreshBar.style.display = 'block';
+    leaveList();
     var lon = it.coords[0], lat = it.coords[1];
     if (wikiPulseMarker) { wikiPulseMarker.remove(); wikiPulseMarker = null; }
     if (pulseTimeout) { clearTimeout(pulseTimeout); pulseTimeout = null; }
@@ -164,6 +191,7 @@ function initWikiSidebar(map, config) {
 
   // Build the nearby list + markers from the baked geo-index (any zoom).
   function updateSidebarFromGeo() {
+    _wikiScanSeq++;
     loadingEl.style.display = 'none';
     listEl.textContent = '';
     var b = map.getBounds(), W = b.getWest(), E = b.getEast(), S = b.getSouth(), N = b.getNorth();
@@ -209,34 +237,9 @@ function initWikiSidebar(map, config) {
     // With packs, a row in another language than yours names it (100).
     items.forEach(function(it) {
       var div = _wikiPanelRowEl(it);
-      div.addEventListener('click', function() {
-        staleView = true; refreshBar.style.display = 'block'; flyAndDetail(it);
-      });
+      rowButton(div, function() { flyAndDetail(it); });
       listEl.appendChild(div);
     });
-  }
-
-  function fetchWdChunk(prefix) {
-    if (wdCache[prefix]) return Promise.resolve(wdCache[prefix]);
-    var url = baseUrl + 'wikidata/' + prefix + '.json';
-    function attempt(n) {
-      return fetch(url)
-        .then(function(r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.json();
-        })
-        .then(function(data) { wdCache[prefix] = data; return data; })
-        .catch(function() {
-          if (n < 3) return new Promise(function(resolve) { setTimeout(function() { resolve(attempt(n + 1)); }, 300 * n); });
-          return null;
-        });
-    }
-    return attempt(1);
-  }
-
-  function getWdPrefix(qid) {
-    var num = qid.substring(1);
-    return num.length >= 2 ? num.substring(0, 2) : num + '0';
   }
 
   function makeTextNode(text) {
@@ -257,6 +260,8 @@ function initWikiSidebar(map, config) {
     loadingEl.style.display = 'none';
     refreshBar.style.display = 'none';
     countEl.textContent = '';
+    // A row opened from the keyboard goes with the list: its place is Back's.
+    var fromRow = listEl.contains(document.activeElement);
     listEl.textContent = '';
 
     // Padded wrapper — the list's horizontal padding comes from .wiki-item,
@@ -270,6 +275,7 @@ function initWikiSidebar(map, config) {
     back.style.cssText = 'display:block;margin:0 0 12px;padding:6px 10px;border:0;border-radius:6px;background:var(--szd-btn2-bg, #eef2fa);color:var(--szd-btn2-fg, #2a4a7a);font-size:13px;font-weight:600;cursor:pointer;';
     back.addEventListener('click', function() { staleView = false; updateSidebar(); });
     wrap.appendChild(back);
+    if (fromRow) back.focus({ preventScroll: true });
 
     var nm = createEl('div', 'wiki-detail-name', name);
     // Primary action first, directly under the title. At the bottom of the
@@ -351,12 +357,6 @@ function initWikiSidebar(map, config) {
     // queryable), use rendered features so the panel is never blank.
     return out.length ? out : map.queryRenderedFeatures();
   }
-
-  // Generation counter for the tile-scan path below: successive moveends
-  // each fire a Promise.all of chunk fetches, and a slower earlier set
-  // could resolve after the newer one and render the wrong viewport
-  // (or populate the list after the panel was closed).
-  var _wikiScanSeq = 0;
 
   function updateSidebar() {
     if (!active) return;
@@ -488,7 +488,7 @@ function initWikiSidebar(map, config) {
 
         var itemQid = item.qid;
         var itemName = item.name;
-        div.addEventListener('click', function() {
+        rowButton(div, function() {
           var lat = parseFloat(div.getAttribute('data-lat'));
           var lng = parseFloat(div.getAttribute('data-lng'));
           if (!isNaN(lat) && !isNaN(lng)) {
@@ -502,8 +502,7 @@ function initWikiSidebar(map, config) {
               .setLngLat([lng, lat])
               .addTo(map);
             // Mark list as stale — show refresh button instead of auto-updating
-            staleView = true;
-            refreshBar.style.display = 'block';
+            var mine = leaveList();
             // Fly to target — on mobile, offset so target appears above the bottom sheet
             var targetZoom = Math.max(map.getZoom(), 14);
             var isMobile = window.innerWidth <= 600;
@@ -519,8 +518,8 @@ function initWikiSidebar(map, config) {
             // Show the entry detail INSIDE the panel (replacing the list)
             // rather than a map popup the list would overlay. Make sure the
             // wikidata chunk is loaded first so the description renders.
-            if (map._wikiSidebarPopup) { map._wikiSidebarPopup.remove(); map._wikiSidebarPopup = null; }
             fetchWdChunk(getWdPrefix(itemQid)).then(function() {
+              if (mine !== _wikiScanSeq || !active) return;  // another entry, the list again, closed
               renderWikiDetail(itemQid, itemName, [lng, lat]);
             });
             // Remove marker after 5 seconds
@@ -549,6 +548,8 @@ function initWikiSidebar(map, config) {
 
   function closePanel() {
     active = false;
+    _wikiScanSeq++;
+    clearTimeout(debounceTimer);
     toggle.classList.remove('active-control');
     toggle.setAttribute('aria-pressed', 'false');
     panel.classList.remove('wiki-visible');

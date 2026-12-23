@@ -22,7 +22,8 @@ function element() {
     setAttribute() {},
     hasAttribute() { return false; },
     removeAttribute() {},
-    appendChild() {},
+    children: [],
+    appendChild(c) { this.children.push(c); },
     querySelectorAll() { return []; },
   };
 }
@@ -51,6 +52,7 @@ function search(routing) {
     function _szShownNames(item) { return [item.n]; }
     function szFirstName(name) { return name; }
     function scoreResults(matches) { return matches; }
+    var listFailed; function listIn() {}
     function renderResults() { resultsEl.style.display = 'block'; }
     ${source}
     ${routing ? "attachTypeahead(input, resultsEl, 'origin');" : ''}
@@ -122,8 +124,7 @@ test('route picker shows Searching again on refocus while the lookup runs', asyn
 });
 
 test('route picker drops a parked answer when the text changed or Escape was pressed', async () => {
-  // 'set': the app fills the field itself (a map tap), with no input event.
-  for (const how of ['edit', 'Escape', 'set']) {
+  for (const how of ['edit', 'Escape']) {
     const box = search(true);
     box.type('kyoto');
     box.runTimers();
@@ -131,21 +132,33 @@ test('route picker drops a parked answer when the text changed or Escape was pre
     box.reads[0].resolve(ROWS);
     await box.reads[0].promise;
     if (how === 'edit') { box.doc.activeElement = box.input; box.type('k'); }
-    else if (how === 'Escape') box.input.listeners.keydown({ key: 'Escape' });
-    else box.input.value = '35.0, 135.7';
+    else box.input.listeners.keydown({ key: 'Escape' });
     back(box);
     assert.equal(box.resultsEl.style.display, 'none', how);
   }
 });
 
-test('route picker clears Searching when the lookup fails', async () => {
+test('route picker: the text comes back with its parked answer when the field was given its end\'s name', async () => {
+  const box = search(true);
+  box.type('kyoto');
+  box.runTimers();
+  leave(box);
+  box.input.value = '35.0, 135.7';           // leaveField; a new end drops the answer
+  box.reads[0].resolve(ROWS);
+  await box.reads[0].promise;
+  back(box);
+  assert.deepEqual([box.input.value, box.input._szTyped, box.resultsEl.style.display], ['kyoto', true, 'block']);
+});
+
+test('route picker says so when the lookup fails, and stops Searching', async () => {
   const box = search(true);
   box.type('kyoto');
   box.runTimers();
   assert.equal(box.resultsEl.style.display, 'block');
   box.reads[0].reject(new Error('chunk failed'));
   await box.reads[0].promise.catch(() => {});
-  assert.equal(box.resultsEl.style.display, 'none');
+  const last = box.resultsEl.children.at(-1);
+  assert.deepEqual([box.resultsEl.style.display, last.textContent], ['block', 'Search unavailable']);
 });
 
 test('OPFS cleanup removes an older builder\'s unfinished file, not while a build runs', async () => {
@@ -183,18 +196,18 @@ test('Find ignores a near-place reply after the field is shortened or dismissed'
   const src = read('resources/viewer/places.html');
   for (const dismiss of ['shorten', 'Escape']) {
     const near = {
-      value: 'Paris', hasAttribute() { return false; }, removeAttribute() {},
+      value: 'Paris', hasAttribute() { return false; }, setAttribute() {}, removeAttribute() {},
     };
     const nearResults = { hidden: true, replaceChildren() {} };
     const reply = deferred();
-    const { onNearInput, onNearKeydown } = new Function('els', 'streamLeaves', `
+    const { onNearInput, onNearKeydown } = new Function('els', 'streamLeaves', 'document', `
       ${slice(src, 'function hideNearResults()', 'function renderNearResults(')}
       ${slice(src, 'function addOnce(', 'function pickNearResult(')}
       function searchLeavesFor() { return ['prefix']; }
       function foldText(s) { return s.toLowerCase(); }
       function renderNearResults() { els.nearResults.hidden = false; }
       return { onNearInput, onNearKeydown };
-    `)({ near, nearResults }, () => reply.promise);
+    `)({ near, nearResults }, () => reply.promise, { activeElement: near });
     const old = onNearInput();
     if (dismiss === 'shorten') {
       near.value = 'P';

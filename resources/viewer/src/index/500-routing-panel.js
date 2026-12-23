@@ -29,6 +29,8 @@ function initRouting(map, config) {
   var destResultsEl = document.getElementById('routing-dest-results');
   var gpsBtn = document.getElementById('routing-gps-btn');
   var statusEl = document.getElementById('routing-status');
+  // Read out as it changes: routing's failures and prompts show nowhere else.
+  if (statusEl.setAttribute) statusEl.setAttribute('aria-live', 'polite');
   // The status line and what it means, as #routing-status[data-state], for
   // gates that must not read the (translated) text: loading, prompt,
   // failed, no-route, done (a route was drawn; the text may be empty), or
@@ -169,6 +171,7 @@ function initRouting(map, config) {
 
   function activate() {
     active = true;
+    window.__streetzim_originBeingEdited = false;   // nothing is typed in a panel just opened
     if (toggleBtn) toggleBtn.classList.add('active-control');
     panel.style.display = 'block';
     if (searchBoxEl) searchBoxEl.classList.add('streetzim-hidden');
@@ -236,11 +239,13 @@ function initRouting(map, config) {
   function deactivate() {
     active = false;
     if (toggleBtn) toggleBtn.classList.remove('active-control');
+    // Before the panel is hidden: this ends navigation, which puts the panel
+    // back as it was when navigation started (shown).
+    clearRoute();
     panel.style.display = 'none';
     panel.classList.remove('minimized');
     if (searchBoxEl) searchBoxEl.classList.remove('streetzim-hidden');
     map.getCanvas().style.cursor = '';
-    clearRoute();
     szCardClosed('routing');
   }
   // Under another panel, the search box comes back (the panel took its
@@ -273,6 +278,13 @@ function initRouting(map, config) {
     originSnapSeq++;
     destSnapSeq++;
     navPlanSeq++;
+    // Nor a location lookup still running (gpsBtn, directionsTo).
+    originChoice++;
+    endProblem = null;
+    originSnapping = destSnapping = false;
+    routeComputing = routeInterrupted = false;
+    originInput._szTyped = destInput._szTyped = false;
+    window.__streetzim_originBeingEdited = false;
     if (typeof cancelInFlightRoute === 'function') cancelInFlightRoute();
     stopRouteProgressIndicator();
     originNode = -1;
@@ -291,16 +303,12 @@ function initRouting(map, config) {
     setRoutingStatus('');   // and its data-state: a cleared panel is not "failed"
     dismissOriginSuggestions();
     dismissDestSuggestions();
-    resultEl.style.display = 'none';
-    setExpandHint();
     clearBtn.style.display = 'none';
-    goRow.classList.remove('visible');
-    panel.classList.remove('has-route');
     resetGoButtons();
     if (driveMode.active) driveMode.exit();
-    lastRoute = null;
+    dropRoute();
     if (originMarker) { originMarker.remove(); originMarker = null; }
     if (destMarker) { destMarker.remove(); destMarker = null; }
-    removeRouteLine();
+    routeSettled('superseded');
   }
 

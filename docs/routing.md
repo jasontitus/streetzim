@@ -99,8 +99,39 @@ or taken tens of seconds.
   route/snap promise (callers fall back to the main thread) and pins
   the ready state to `false`; previously those promises hung forever
   and the panel stayed on "Finding fastest route…".
+* A `routing-worker.js` that did not arrive (network error or 5xx, as a
+  reader gives while it still opens the file) is asked for again by the
+  next snap or route. A 404, a browser without `Worker`, or a worker that
+  failed to start is final.
+* Walking and cycling exist only in the worker. Where it is final that
+  there is none, the viewer takes the Walk / Bike row away
+  (`dropWorkerModes`, `streetzimRouting.travelModes` is then `['drive']`)
+  and plans a walk already asked for as a drive.
+* Both give the same route between the same picks, and move an end out
+  of a cut-off road alike (below), with one difference: turn restrictions
+  and the U-turn penalty exist only in the worker (`?turns=off` there
+  gives the main thread's route).
+* The main-thread engine stops like the worker does: it looks at its next
+  yield (every 50 ms) and between passes whether a newer route, or the
+  user opening a field, has replaced it.
 * `?route=full` / `?route=two-pass` reach the worker via
   `options.route`.
+
+### An end on a road cut off from the rest
+
+A tap can be nearest to a road stub that the extract's edge cut off:
+the search finds no route although a connected road is just as close.
+Both engines then snap the *picked point* again, outside the stub
+(`resnapOutside` in the worker, `findRoutePastPockets` in
+`530-routing-astar.js`): first the destination, when nothing leads into
+the small part of the network it is on, then the start, when few nodes
+can be reached from it. The new vertex is taken when it is no further
+than 1.5 times the old distance + 500 m, so an island without a bridge
+stays "No route found"; up to three stubs are passed. The route says where it
+now starts or ends (`startMoved` / `endMoved`), and the panel moves the
+marker and says so. The bridge passes the points picked (`destQuery` /
+`originQuery` for the worker, `picks` on the main thread); without them
+nothing is moved. Two-pass is not tried for a moved end.
 
 ### Snapping and non-drivable edges
 
@@ -266,7 +297,13 @@ silently re-served stale viewer JS — that bug ate hours on
 shell requests when online — revalidate with the origin, reuse the
 HTTP cache on a 304 (the 2026-09 review changed this from
 `'no-store'`; the offline fallback page still uses `'no-store'`).
-The service-worker cache only kicks in when the network fails. This means a successful Firebase deploy is
+The service-worker cache only kicks in when the network fails or has not
+begun to answer after 5 s (1 s for the files asked for in the minute after
+that; a late answer still updates the cache). The viewer's files (all of
+`viewer/`) are the exception: only an install stores them, from one deploy
+or not at all, so offline an old page does not meet newer scripts. If one of
+them cannot be had, the offline viewer stays the previous one until the next
+deploy. A page that came from the cache loads its scripts from there too. This means a successful Firebase deploy is
 immediately visible — no `?bust=1` dance — at the cost of one
 network round-trip per asset. Worth it for development; for a
 production-only release we could revert to cache-first.

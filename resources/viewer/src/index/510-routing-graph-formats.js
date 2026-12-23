@@ -174,17 +174,6 @@
       edgeClassAccess: hasClassAccess
         ? function(i) { return edges[i * edgeStride + 4]; }
         : function() { return 0; },
-      edgeIsRoundabout: hasClassAccess
-        ? function(i) { return ((edges[i * edgeStride + 4] >>> 8) & 1) !== 0; }
-        : function() { return false; },
-      // Link / ramp ordinals: motorway_link=2, trunk_link=4, primary_link=6,
-      // secondary_link=8, tertiary_link=10.
-      edgeIsLink: hasClassAccess
-        ? function(i) {
-            var cls = edges[i * edgeStride + 4] & 0x1F;
-            return cls === 2 || cls === 4 || cls === 6 || cls === 8 || cls === 10;
-          }
-        : function() { return false; },
       decodeGeom: decodeGeom,
       getName: function(nameIdx) {
         if (nameIdx <= 0 || nameIdx >= numNames) return '';
@@ -295,6 +284,8 @@
           numGeoms: graph.numGeoms,
         });
       });
+    // A failed download is not kept: the next route asks again.
+    _geomsPromise.catch(function() { _geomsPromise = null; });
     return _geomsPromise;
   }
 
@@ -658,6 +649,10 @@
         return cell;
       });
     self._inFlight.set(cid, p);
+    // Nor is a failed cell kept: the entry stayed, and every later snap or
+    // route through the cell failed at once, without asking the reader again,
+    // until the page was reloaded.
+    p.catch(function() { self._inFlight.delete(cid); });
     return p;
   };
 
@@ -682,13 +677,16 @@
   // private drive) the car A* can never leave. Keep the nearest few
   // car-ok vertices and return the first whose forward component
   // reaches SNAP_MIN_REACH nodes, provided it is at most
-  // SNAP_MAX_EXTRA_M further away than the nearest.
+  // SNAP_MAX_EXTRA_M further away than the nearest. When none does, the
+  // nearest SNAP_CANDIDATES_WIDE, no more than SNAP_WIDE_EXTRA_M further.
   var SNAP_CANDIDATES = 6, SNAP_MIN_REACH = 32, SNAP_MAX_EXTRA_M = 1000;
+  var SNAP_CANDIDATES_WIDE = 48, SNAP_WIDE_EXTRA_M = 150;
   // `mode` 'origin' (default) | 'dest': for a destination an edgeless
   // vertex with a drivable incoming edge in its own cell (end of a
   // one-way spur) is accepted too — the forward reach test would
   // otherwise displace it up to SNAP_MAX_EXTRA_M. Mirrors the worker.
-  SpatialGraph.prototype.snapNearestNode = async function(latE7, lonE7, mode) {
+  // `exclude`: a Set of vertices not to take (resnapPast, 530).
+  SpatialGraph.prototype.snapNearestNode = async function(latE7, lonE7, mode, exclude) {
     var forDest = (mode === 'dest');
     var scale = this._index.cellScale;
     // Longitude degrees shrink with latitude — compare in a locally
@@ -708,46 +706,66 @@
       candidates.push([dlat * dlat + dlon * dlon, cid]);
     }
     candidates.sort(function(a, b) { return a[0] - b[0]; });
-    var best = [], worstKept = Infinity;
-    for (var i = 0; i < candidates.length && candidates[i][0] <= worstKept; i++) {
-      var cell = await this._ensureCell(candidates[i][1]);
-      for (var local = 0; local < cell.nodeCount; local++) {
-        var nlat = cell.nodesScaled[local * 2];
-        var nlon = cell.nodesScaled[local * 2 + 1];
-        var ndlat = nlat - latE7;
-        var ndlon = (nlon - lonE7) * cosLat;
-        var dist = ndlat * ndlat + ndlon * ndlon;
-        if (dist >= worstKept) continue;
-        // Skip a node whose outgoing edges are all car-prohibited
-        // (footpath vertex); edgeless sinks stay eligible.
-        // A speed-0 out-edge (walk/bike against a one-way) counts as
-        // absent: a one-way's end stays a sink.
-        var eS = cell.cellAdj[local], eE = cell.cellAdj[local + 1];
-        var real = 0, carOk = false;
-        for (var ei = eS; ei < eE; ei++) {
-          if ((cell.edges[ei * 5 + 1] >>> 24) === 0) continue;
-          real++;
-          if (!isNoMotor(cell.edges[ei * 5 + 4])) { carOk = true; break; }
+    var self = this, index = this._index;
+    // The `width` nearest car-ok vertices, nearest first, below `bound`.
+    async function shortlist(width, bound) {
+      var best = [], worstKept = bound;
+      for (var i = 0; i < candidates.length && candidates[i][0] <= worstKept; i++) {
+        var cell = await self._ensureCell(candidates[i][1]);
+        for (var local = 0; local < cell.nodeCount; local++) {
+          // Cells of the first formats have their coordinates in the index.
+          var own = !!cell.nodesScaled;
+          var node = own ? cell.baseNode + local : cell.cellNodesGlobal[local];
+          var nlat = own ? cell.nodesScaled[local * 2] : index.nodesScaled[node * 2];
+          var nlon = own ? cell.nodesScaled[local * 2 + 1] : index.nodesScaled[node * 2 + 1];
+          var ndlat = nlat - latE7;
+          var ndlon = (nlon - lonE7) * cosLat;
+          var dist = ndlat * ndlat + ndlon * ndlon;
+          if (dist >= worstKept || (exclude && exclude.has(node))) continue;
+          // Skip a node whose outgoing edges are all car-prohibited
+          // (footpath vertex); edgeless sinks stay eligible.
+          // A speed-0 out-edge (walk/bike against a one-way) counts as
+          // absent: a one-way's end stays a sink.
+          var eS = cell.cellAdj[local], eE = cell.cellAdj[local + 1];
+          var real = 0, carOk = false;
+          for (var ei = eS; ei < eE; ei++) {
+            if ((cell.edges[ei * 5 + 1] >>> 24) === 0) continue;
+            real++;
+            if (!isNoMotor(cell.edges[ei * 5 + 4])) { carOk = true; break; }
+          }
+          if (real === 0) carOk = true;
+          if (!carOk) continue;
+          var k = best.length;
+          while (k > 0 && best[k - 1].dist > dist) k--;
+          best.splice(k, 0, { dist: dist, node: node, lat: nlat, lon: nlon, edgeless: (real === 0) });
+          if (best.length > width) best.pop();
+          if (best.length === width) worstKept = best[best.length - 1].dist;
         }
-        if (real === 0) carOk = true;
-        if (!carOk) continue;
-        var k = best.length;
-        while (k > 0 && best[k - 1].dist > dist) k--;
-        best.splice(k, 0, { dist: dist, node: cell.baseNode + local, lat: nlat, lon: nlon,
-                            edgeless: (real === 0) });
-        if (best.length > SNAP_CANDIDATES) best.pop();
-        if (best.length === SNAP_CANDIDATES) worstKept = best[best.length - 1].dist;
       }
+      return best;
     }
-    if (best.length === 0) throw new Error('no routing nodes');
-    var limitR = Math.sqrt(best[0].dist) + SNAP_MAX_EXTRA_M * 90;  // ~90 e7/m
-    var pick = best[0];
-    for (var c = 0; c < best.length; c++) {
-      if (Math.sqrt(best[c].dist) > limitR) break;
-      if (await this._reachesAtLeast(best[c].node, SNAP_MIN_REACH)) { pick = best[c]; break; }
-      if (forDest && best[c].edgeless
-          && await this._hasDrivableIncomingInOwnCell(best[c].node)) { pick = best[c]; break; }
+    // The first of `best`, from `from` on, that a car can use.
+    async function usable(best, from, extraM) {
+      var limitR = Math.sqrt(best[0].dist) + extraM * 90;  // ~90 e7/m
+      for (var c = from; c < best.length && Math.sqrt(best[c].dist) <= limitR; c++) {
+        if (await self._reachesAtLeast(best[c].node, SNAP_MIN_REACH)
+            || (forDest && best[c].edgeless
+                && await self._hasDrivableIncomingInOwnCell(best[c].node))) return best[c];
+      }
+      return null;
     }
+    var near = await shortlist(SNAP_CANDIDATES, Infinity);
+    if (near.length === 0) {
+      if (exclude) return null;
+      throw new Error('no routing nodes');
+    }
+    var pick = await usable(near, 0, SNAP_MAX_EXTRA_M);
+    var wideR = Math.sqrt(near[0].dist) + SNAP_WIDE_EXTRA_M * 90;
+    if (!pick && near.length === SNAP_CANDIDATES && Math.sqrt(near[near.length - 1].dist) <= wideR) {
+      pick = await usable(await shortlist(SNAP_CANDIDATES_WIDE, wideR * wideR * (1 + 1e-9) + 1),
+                          near.length, SNAP_WIDE_EXTRA_M);
+    }
+    pick = pick || near[0];
     return { node: pick.node, lat: pick.lat / 1e7, lon: pick.lon / 1e7 };
   };
 

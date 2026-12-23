@@ -657,7 +657,8 @@ await ok('arrow keys follow the reading direction: the carousel and travel-mode 
   for (const [lang, rtl] of [['he', true], ['de', false]]) {
     const run = new Function('document', 'window', RUNTIME + `
       var scrolled = [], modes = [], focused = [];
-      var _findResultsState = { strip: {}, items: [1, 2, 3, 4], active: 1 };
+      var _findResultsState = { strip: {}, items: [1, 2, 3, 4], active: 1, keyCard: -1 };
+      function _focusCard() {}
       function _scrollCarouselTo(i) { scrolled.push(i); }
       function _hidePlaceDetail() {} function clearFindResults() {} function _showPlaceDetail() {}
       function szCardHidden() { return false; }
@@ -812,9 +813,9 @@ function engineCode(file, names) {
 
 await ok('route engines: segments carry flags and class, roads their classes at both ends, legs join', () => {
   for (const [file, names] of [['routing-worker.js', ['szRouteSegment', 'szRoadsFromSegments', 'concatenateLegs']],
-                               ['src/index/530-routing-astar.js', ['szRouteSegment', 'szRoadsFromSegments']]]) {
+                               ['src/index/530-routing-astar.js', ['szRouteSegment', 'szRoadsFromSegments', 'concatenateLegs']]]) {
     const e = new Function(engineCode(file, names) + `; return { seg: szRouteSegment, roads: szRoadsFromSegments,
-      legs: typeof concatenateLegs === 'function' ? concatenateLegs : null };`)();
+      legs: concatenateLegs };`)();
     // class_access: ordinal in bits 0..4, roundabout bit 8, oneway bit 7 and others ignored
     assert.deepStrictEqual(e.seg(7, 12.5, 2 | (1 << 7) | (1 << 5)), { nameIdx: 7, distM: 12.5, flags: 2, cls: 2 }, file);
     assert.deepStrictEqual(e.seg(3, 4, 5 | (1 << 8)), { nameIdx: 3, distM: 4, flags: 1, cls: 5 }, file);
@@ -828,14 +829,14 @@ await ok('route engines: segments carry flags and class, roads their classes at 
                            [[0, 70, 0, 11, 7], [1, 20, 2, 2, 2], [2, 50, 0, 1, 1]], file);
     if (file === 'routing-worker.js') {
       assert.deepStrictEqual(roads.map((r) => r.name), ['n0', 'n1', 'n2']);
-      // A long route's legs: the join road merges and keeps the class it ends with.
-      const leg = (rs) => ({ coords: [[0, 0], [1, 1]], distance: 1, time: 1, roads: rs });
-      const j = e.legs([leg([{ nameIdx: 0, name: 'A', distM: 5, flags: 0, cls0: 11, cls1: 9 }]),
-                        leg([{ nameIdx: 0, name: 'A', distM: 6, flags: 0, cls0: 9, cls1: 7 },
-                             { nameIdx: 4, name: 'L', distM: 2, flags: 2, cls0: 2, cls1: 2 }])]);
-      assert.deepStrictEqual(j.roads.map((r) => [r.nameIdx, r.distM, r.flags, r.cls0, r.cls1]),
-                             [[0, 11, 0, 11, 7], [4, 2, 2, 2, 2]]);
     }
+    // A long route's legs: the join road merges and keeps the class it ends with.
+    const leg = (rs) => ({ coords: [[0, 0], [1, 1]], distance: 1, time: 1, roads: rs });
+    const j = e.legs([leg([{ nameIdx: 0, name: 'A', distM: 5, flags: 0, cls0: 11, cls1: 9 }]),
+                      leg([{ nameIdx: 0, name: 'A', distM: 6, flags: 0, cls0: 9, cls1: 7 },
+                           { nameIdx: 4, name: 'L', distM: 2, flags: 2, cls0: 2, cls1: 2 }])]);
+    assert.deepStrictEqual(j.roads.map((r) => [r.nameIdx, r.distM, r.flags, r.cls0, r.cls1]),
+                           [[0, 11, 0, 11, 7], [4, 2, 2, 2, 2]]);
   }
   // Every engine builds its route through these.
   const w = fs.readFileSync(`${REPO}/resources/viewer/routing-worker.js`, 'utf8');

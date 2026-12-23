@@ -734,6 +734,8 @@ function panelDocument() {
       getAttribute(k) { return k in e.attrs ? e.attrs[k] : null; },
       addEventListener(t, f) { e.on[t] = f; },
       querySelector(t) { return e.children.find((c) => c.tag === t) || null; },
+      contains(x) { return x === e || e.children.some((c) => c.contains && c.contains(x)); },
+      focus() { this.focused = true; },
       text() { return [e._text].concat(e.children.map((c) => (c.text ? c.text() : c.textContent))).join(''); },
     };
     return e;
@@ -747,13 +749,20 @@ function panelDocument() {
   mk('wiki-toggle', 'button'); mk('wiki-panel-count', 'span'); mk('wiki-panel-close', 'button');
   return { createElement: el, createTextNode: (t) => ({ textContent: t }), getElementById: (id) => byId[id] || null, byId };
 }
-async function openPanel(config, files, { storage = null, bounds = [9.4, 9.7, 47.0, 47.3] } = {}) {
+// `slow`: path -> a promise its answer waits for; `timers`: the panel's
+// setTimeouts are kept there (as { fn, ms }) instead of dropped.
+async function openPanel(config, files, { storage = null, bounds = [9.4, 9.7, 47.0, 47.3], slow = {}, timers = null } = {}) {
   const document = panelDocument();
   const map = {
     markers: [], handlers: {}, bounds,
     on(t, f) { this.handlers[t] = f; },
     getBounds() { const [w, e, s, n] = this.bounds; return { getWest: () => w, getEast: () => e, getSouth: () => s, getNorth: () => n }; },
     getZoom: () => 12, flyTo() {}, getCanvas: () => ({ clientHeight: 600 }),
+    features: [], querySourceFeatures() { return []; }, queryRenderedFeatures() { return this.features; },
+    // The page's Wikidata loader (400), as it is without a cache to test.
+    _wdCache: {}, _getWdPrefix: (q) => q.slice(1, 3),
+    _fetchWdChunk: (x) => fetch(base + 'wikidata/' + x + '.json').then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) map._wdCache[x] = d; return d; }),
   };
   class Marker {
     constructor(o) { this.el = o.element; this.options = o; }
@@ -762,12 +771,14 @@ async function openPanel(config, files, { storage = null, bounds = [9.4, 9.7, 47
     remove() { map.markers = map.markers.filter((x) => x !== this); }
   }
   const base = 'http://kiwix/content/osm_de_california/';
-  const fetch = (url) => Promise.resolve(Object.prototype.hasOwnProperty.call(files, url.slice(base.length))
-    ? { ok: true, json: () => Promise.resolve(files[url.slice(base.length)]) } : { ok: false });
+  const fetch = (url) => Promise.resolve(slow[url.slice(base.length)]).then(() =>
+    Object.prototype.hasOwnProperty.call(files, url.slice(base.length)) ? { ok: true, json: () => Promise.resolve(files[url.slice(base.length)]) } : { ok: false });
   const init = new Function('window', 'document', 'fetch', 'maplibregl', 'setTimeout', 'clearTimeout', '_szStorage',
     '_szFlyToClear', 'history', 'location', 'baseUrl',
-    'var WIKI_GEO_INDEX = null, WIKI_GEO_QID = null, WIKI_QID_TITLES = null;\n' + CARDS_SRC + WIKI_SRC + SIDEBAR_SRC +
-    '\nreturn initWikiSidebar;')({ innerWidth: 1000 }, document, fetch, { Marker }, () => 0, () => {},
+    'var WIKI_GEO_INDEX = null, WIKI_GEO_QID = null, WIKI_QID_TITLES = null;\n' +
+    'function szDisplayLabelOf(p) { return p.name; }\n' + CARDS_SRC + WIKI_SRC + SIDEBAR_SRC +
+    '\nreturn initWikiSidebar;')({ innerWidth: 1000 }, document, fetch, { Marker },
+    (fn, ms) => (timers ? timers.push({ fn, ms }) : 0), (id) => { if (timers && id) timers[id - 1] = null; },
     () => storage, () => {}, {}, { pathname: '/', search: '' }, base);
   const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
   init(map, config);
@@ -791,7 +802,7 @@ await ok('the Wiki panel without wikiPacks: the old rows, markers and count, ele
         qid: g[3] || null, type: g[2] || '', coords: [g[1], g[0]], desc: g[4] || '', priority: pri(g[2] || '') }))
         .sort(OLD_ORDER);
       assert.deepStrictEqual(P.list.children.map(ser),
-        items.map((it) => { const r = ser(oldRow(doc, it)); r.on = ['click']; return r; }), JSON.stringify(cfg));
+        items.map((it) => { const r = ser(oldRow(doc, it)); r.attrs.role = 'button'; r.on = ['click', 'keydown']; return r; }), JSON.stringify(cfg));
       assert.deepStrictEqual(P.map.markers.map((m) => ser(m.el)),
         items.map((it) => { const r = ser(oldMarker(doc, it)); r.on = ['click']; return r; }));
       assert.deepStrictEqual(P.map.markers.map((m) => m.lngLat), items.map((it) => it.coords));
@@ -887,7 +898,7 @@ function sheetFor(config, idx, record) {
   const fn = new Function('window', 'document', 'history', 'location', 'baseUrl', '_findResultsState',
     '_populateNearby', 'requestAnimationFrame', 'setTimeout', '_szRecentAdd', '_szStorage', '_szRecentStoreKey',
     'var WIKI_GEO_INDEX = null, WIKI_GEO_QID = null, WIKI_QID_TITLES = null;\n' +
-    slice('// BEGIN polar', '// END polar') + WIKI_SRC + SHEET_SRC +
+    slice('// BEGIN polar', '// END polar') + slice('function szHttpUrl(v)', 'function showFatalError') + WIKI_SRC + SHEET_SRC +
     '\nreturn { show: _showPlaceDetail, set: function(i) { WIKI_GEO_INDEX = i; WIKI_GEO_QID = {};' +
     ' for (var t in i) { var q = i[t] && i[t][3]; if (q) WIKI_GEO_QID[q] = t; } },' +
     ' packs: function() { return WIKI_PACKS; }, wikiPacksInit: wikiPacksInit, wikiPackSetIndex: wikiPackSetIndex };');
@@ -956,7 +967,7 @@ await ok('names with several values: the first in the sheet, Find cards, nearby 
   class Popup { constructor() {} setDOMContent(d) { popupDom = d; return this; } }
   const F = new Function('document', 'window', 'maplibregl', '_formatDistanceStrip', '_haversineMetersStrip',
     '_setActiveResult', '_showPlaceDetail', '_wikiArticleLinks', '_findResultsState',
-    fnSrc('function _nearbyRow(') + fnSrc('function _findResultCard(') + fnSrc('function _findResultPopup(') +
+    fnSrc('function szHttpUrl(') + fnSrc('function _nearbyRow(') + fnSrc('function _findResultCard(') + fnSrc('function _findResultPopup(') +
     fnSrc('function _szPlacePopupDOM(') +
     '\nreturn { _nearbyRow, _findResultCard, _findResultPopup, _szPlacePopupDOM };')(
     document, {}, { Popup }, () => '1 km', () => 1000, () => {}, () => {}, () => [], { origin: null });
@@ -983,9 +994,9 @@ await ok('names with several values: a search row shows the first; data-name and
   // The shown names come from _szShownNames (admin-search block), in the
   // map's second language SZ_LANG2 (none here).
   const R = new Function('szPlaceType', 'szT',
-    'var activeIdx = -1, lastSearchMatches = [], resultsEl = { style: {}, innerHTML: "", removeAttribute: function() {} }, SZ_LANG2 = "";\n' +
+    'var listFailed; function listIn() {} var activeIdx = -1, lastSearchMatches = [], liveEl = {}, input = { removeAttribute: function() {} }, resultsEl = { style: {}, innerHTML: "", removeAttribute: function() {} }, SZ_LANG2 = "";\n' +
     src('function _szShownNames(rec, lang) {', '\n// The normalized texts') +
-    src('  function renderResults(matches) {', '\n  function doSearch(') +
+    src('  function renderResults(matches, failed) {', '\n  function doSearch(') +
     src('  function escapeHtml(s) {', '\n  function selectResult(') +
     '\nreturn { renderResults, el: resultsEl, last: function() { return lastSearchMatches; } };')(szPlaceType, szT);
   const rec = { ...MULTI, nn: '杭亞巷;唐人街' };
@@ -1095,7 +1106,7 @@ await ok('names with several values: search rows and the Find page show the firs
   assert.match(pickers, /var label = szFirstName\(_szShownNames\(m\.item, SZ_LANG2\)\[0\]\);/);
   assert.match(pickers, /nameSpan\.textContent = szFirstName\(_szShownNames\(m\.item, SZ_LANG2\)\[0\]\);/);
   const sheet = fs.readFileSync(`${PARTS_DIR}/210-place-detail-sheet.js`, 'utf8');
-  assert.match(sheet, /setDest\(r\.a, r\.o, szFirstName\(r\.n\) \|\| ''\)/);
+  assert.match(sheet, /directionsTo\(r\.a, r\.o, szFirstName\(r\.n\) \|\| ''\)/);
   const places = fs.readFileSync(`${REPO}/resources/viewer/places.html`, 'utf8');
   assert.match(places, /h\.textContent = szFirstName\(r\.n\) \|\| szT\('common\.unnamed'/);
   assert.match(places, /nameEl\.textContent = szFirstName\(c\.n\) \|\| szT\('common\.unnamed'/);
@@ -1458,4 +1469,95 @@ ok('the page goes back to the top when a WebView scrolls it, unless a box is bei
   cls.delete('drive-fullscreen-pseudo'); on.pageshow();
   assert.strictEqual(win.scrolls, 4);                     // shown again (Back): put back at once
 });
+
+// The rows of a map without a geo-index (tiles scanned, facts from the
+// Wikidata chunks): what one chunk's slowness did to the panel.
+const tileFeature = (name, qid) => ({ properties: { name, wikidata: qid, class: 'city' },
+  geometry: { type: 'Point', coordinates: [9.5, 47.1] } });
+const detailOf = (P) => {
+  const wrap = P.list.children[0];
+  const nm = wrap && wrap.children.find((c) => c.className === 'wiki-detail-name');
+  return nm ? nm.text() : null;
+};
+await ok('a list still loading does not replace the detail of the entry tapped', async () => {
+  let release;
+  const slow = { 'wikidata/22.json': new Promise((r) => { release = r; }) };
+  const timers = [];
+  const files = { 'wikidata/11.json': { Q11: { d: 'first' } }, 'wikidata/22.json': { Q22: { d: 'second' } } };
+  const P = await openPanel({ hasWikidata: true, hasWikiArticles: false }, files, { slow, timers });
+  P.map.features = [tileFeature('First', 'Q11')];
+  await P.refresh();
+  assert.strictEqual(P.list.children.length, 1);
+  const row = P.list.children[0];
+  // The map moved on, and its scan waits for a chunk; then the row is tapped.
+  P.map.features = [tileFeature('Second', 'Q22')];
+  P.map.handlers.moveend(); timers.filter(Boolean).at(-1).fn();
+  row.on.click(); await P.flush();
+  assert.strictEqual(detailOf(P), 'First');
+  release(); await P.flush();
+  assert.strictEqual(detailOf(P), 'First');
+});
+await ok('a tap just after a pan keeps its detail; the geo-index arriving late does too', async () => {
+  const timers = [];
+  const P = await openPanel({ hasWikidata: true }, { 'wiki-geo-index.json': BASE }, { timers });
+  P.map.handlers.moveend();
+  P.list.children[0].on.click(); await P.flush();
+  const name = detailOf(P);
+  assert.ok(name);
+  timers.filter((t) => t && t.ms === 400).forEach((t) => t.fn()); await P.flush();
+  assert.strictEqual(detailOf(P), name);
+
+  let release;
+  const files = { 'wikidata/11.json': { Q11: { d: 'first' } }, 'wiki-geo-index.json': BASE };
+  const Q = await openPanel({ hasWikidata: true }, files, { slow: { 'wiki-geo-index.json': new Promise((r) => { release = r; }) } });
+  Q.map.features = [tileFeature('First', 'Q11')];
+  await Q.refresh();
+  Q.list.children[0].on.click(); await Q.flush();
+  assert.strictEqual(detailOf(Q), 'First');
+  release(); await Q.flush();
+  assert.strictEqual(detailOf(Q), 'First');
+});
+await ok('a detail whose chunk comes after another entry, or after closing, is dropped', async () => {
+  let release;
+  const slow = {};
+  const files = { 'wikidata/11.json': { Q11: { d: 'first' }, Q12: { d: 'other' } } };
+  const P = await openPanel({ hasWikidata: true, hasWikiArticles: false }, files, { slow });
+  P.map.features = [tileFeature('First', 'Q11')];
+  await P.refresh();
+  const row = P.list.children[0];
+  slow['wikidata/11.json'] = new Promise((r) => { release = r; });
+  row.on.click();
+  P.$['wiki-panel-close'].on.click();
+  release(); await P.flush();
+  assert.strictEqual(P.list.children.length, 0);
+
+  // Two entries, the first one's chunk the slower.
+  const late = {};
+  const two = { 'wikidata/11.json': { Q11: { d: 'first' } }, 'wikidata/22.json': { Q22: { d: 'second' } } };
+  const Q = await openPanel({ hasWikidata: true, hasWikiArticles: false }, two, { slow: late });
+  Q.map.features = [tileFeature('First', 'Q11'), tileFeature('Second', 'Q22')];
+  await Q.refresh();
+  const rows = Q.list.children.slice();
+  assert.strictEqual(rows.length, 2);
+  late['wikidata/11.json'] = new Promise((r) => { release = r; });
+  rows[0].on.click(); rows[1].on.click(); await Q.flush();
+  assert.strictEqual(detailOf(Q), 'Second');
+  release(); await Q.flush();
+  assert.strictEqual(detailOf(Q), 'Second');
+});
+await ok('the rows open from the keyboard, and the cursor goes to Back', async () => {
+  const P = await openPanel({ hasWikidata: true }, { 'wiki-geo-index.json': BASE });
+  const row = P.list.children[0];
+  assert.strictEqual(row.tabIndex, 0);
+  let stopped = 0;
+  row.on.keydown({ key: 'Tab', preventDefault() { stopped++; } });
+  assert.strictEqual(detailOf(P), null);
+  P.document.activeElement = row;
+  row.on.keydown({ key: 'Enter', preventDefault() { stopped++; } });
+  await P.flush();
+  assert.strictEqual(stopped, 1);
+  assert.ok(detailOf(P));
+  assert.ok(P.list.children[0].children.find((c) => c.className === 'wiki-detail-back').focused);
+});
+
 console.log(`\n${pass} passed`);

@@ -1081,7 +1081,7 @@ function runInitChips(loadChipOnMap) {
   const calls = { recheck: 0, toasts: [] };
   new Function('document', 'EXPLORE_CHIPS', 'loadChipOnMap', '_findChipsReconcile',
     '_findChipsRecheck', '_findChipPaintActive', '_showFindToast', 'console',
-    'var _szChipSynth = 0, _chipOrigPlaceholder = null;\n' + INIT_CHIPS_SRC +
+    'var _szChipSynth = 0; function _chipRestorePlaceholder() {} function _findChipRepaint() {}\n' + INIT_CHIPS_SRC +
     '\ninitFindChips({});')(document, [{ id: 'bars', label: 'Bars', emoji: 'b' }],
     loadChipOnMap, () => {}, () => { calls.recheck++; }, () => {},
     (t) => calls.toasts.push(t), { warn() {} });
@@ -1133,6 +1133,13 @@ await ok('chip buckets: all failing rejects ("Couldn\'t load"), some failing sti
   const recs = await some.get('shops');
   assert.deepStrictEqual(recs.map((r) => r.n.replace('http://z/C/category-index/', '')),
     ['chip-shops-0.json', 'chip-shops-2.json']);
+  // ... but is not kept: the next tap asks again. A whole one is kept.
+  await some.get('shops');
+  assert.strictEqual(some.calls.length, 6);
+  const whole = loadChipData(m, () => 200);
+  await whole.get('shops');
+  await whole.get('shops');
+  assert.strictEqual(whole.calls.length, 3);
   // An empty bucket that loaded fine is not a failure.
   const empty = loadChipData({ chips: { shops: { count: 0, sub_chunks: ['0'] } } }, () => 200);
   assert.strictEqual((await empty.get('shops')).length, 1);
@@ -1477,7 +1484,7 @@ await ok('recent places: recorded where a place is picked, listed under the empt
   assert.match(show, /if \(resultsEl\.style\.display === 'block'\) return;/);
   assert.match(show, /resultsEl\.setAttribute\('data-sz-recent', '1'\);/);
   // a search's results are not marked as the recent list
-  assert.match(slice('  function renderResults(matches) {', '  var searchSeq = 0;'), /resultsEl\.removeAttribute\('data-sz-recent'\);/);
+  assert.match(slice('  function renderResults(matches, failed) {', '  var searchSeq = 0;'), /resultsEl\.removeAttribute\('data-sz-recent'\);/);
 });
 
 // ---- the in-ZIM Wikipedia button (100-wiki-bridge-and-viewport.js) ----
@@ -1573,7 +1580,7 @@ const BANNER_SRC = (() => {
   const part = slice('<div id="preview-banner" hidden>', '<div id="controls">');
   return part.slice(part.indexOf('<script>') + '<script>'.length, part.lastIndexOf('</script>'));
 })();
-function runBanner({ pathname = '/drive/viewer/', status = null } = {}) {
+function runBanner({ pathname = '/drive/viewer/', status = null, asked = [], timers = [] } = {}) {
   const els = {};
   const el = (id) => (els[id] = els[id] || { id, textContent: '', href: '', on: {},
     addEventListener(t, f) { this.on[t] = f; } });
@@ -1593,7 +1600,7 @@ function runBanner({ pathname = '/drive/viewer/', status = null } = {}) {
     visibilityState: 'visible', addEventListener() {},
   };
   const window = { addEventListener(t, f) { (winOn[t] = winOn[t] || []).push(f); } };
-  const controller = { postMessage(msg, ports) { if (msg.type === 'status') ports[0].postMessage(status); } };
+  const controller = { postMessage(msg, ports) { asked.push(msg.type); if (msg.type === 'status') ports[0].postMessage(status); } };
   const navigator = { serviceWorker: { controller, ready: Promise.resolve({ active: null }), addEventListener() {} } };
   // A table that marks its language, to see what is written in which.
   const T = (key, fb, vars) => (lang.v === 'en' ? '' : '[' + lang.v + '] ') +
@@ -1601,7 +1608,7 @@ function runBanner({ pathname = '/drive/viewer/', status = null } = {}) {
   new Function('document', 'window', 'navigator', 'location', 'ResizeObserver', 'MessageChannel',
     'szT', 'szFixed', 'szLtr', 'setInterval', 'clearInterval', BANNER_SRC)(
     document, window, navigator, { pathname }, ResizeObserver, MessageChannel,
-    T, (n, d) => n.toFixed(d), (x) => x, () => 0, () => {});
+    T, (n, d) => n.toFixed(d), (x) => x, (f, ms) => { timers.push([f, ms]); return timers.length; }, () => {});
   const resized = () => observers.forEach((o) => o.cb([{ target: o.t }]));
   const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)); };
   return { els, banner, props, observers, winOn, lang, resized, settle };
@@ -1628,6 +1635,22 @@ await ok('preview banner: published off /drive/ too, for a banner forced on (ove
   b.banner.hidden = false;
   b.resized();
   assert.strictEqual(b.props['--sz-banner-h'], '94px');
+});
+
+// The file of a map opened without saving it is held by the worker alone.
+await ok('a map opened for this session only keeps its worker awake, without the banner', async () => {
+  for (const [status, awake] of [[{ ok: true, source: 'file', session: true, name: 'big.zim' }, true],
+                                 [{ ok: true, source: 'file', name: 'saved.zim' }, false], [STREAMED, true]]) {
+    const asked = [], timers = [];
+    const b = runBanner({ status, asked, timers });
+    await b.settle();
+    assert.strictEqual(b.banner.hidden, status !== STREAMED);
+    assert.strictEqual(timers.length, awake ? 1 : 0, JSON.stringify(status));
+    if (!awake) continue;
+    assert.ok(timers[0][1] < 10000, 'before WebKit ends an idle worker');
+    timers[0][0]();
+    assert.deepStrictEqual(asked, ['status', 'ping']);
+  }
 });
 
 await ok('preview banner: the byte counter follows the UI language with the rest', async () => {
@@ -1795,7 +1818,7 @@ await ok('a Find strip under another panel leaves the keys to that panel', () =>
       function szCardHidden() { return ${hidden}; }
       function szUiRtl() { return false; } function szDir() { return 'ltr'; }
       function _scrollCarouselTo(i) { done.push('scroll' + i); } function _setActiveResult() { done.push('fly'); }
-      function _hidePlaceDetail() { done.push('hideDetail'); } function clearFindResults() { done.push('clear'); }
+      function _hidePlaceDetail() { done.push('hideDetail'); } function _closeFindResults() { done.push('clear'); }
       function _showPlaceDetail() { done.push('detail'); } function _placeDetailOpen() { return false; }
       var done = arguments[1];
       ${src}

@@ -9,6 +9,7 @@ function initWikidataPopups(map, config) {
 
   // Cache for loaded Wikidata chunks: prefix -> {Q123: {...}, ...}
   var wdCache = {};
+  var wdLoading = {};         // prefix -> the promise of one being fetched
   var currentPopup = null;
 
   // Layers to query for clickable features (order = priority)
@@ -36,6 +37,8 @@ function initWikidataPopups(map, config) {
 
   function fetchWdChunk(prefix) {
     if (wdCache[prefix]) return Promise.resolve(wdCache[prefix]);
+    // Chunks are up to 45 MB: two taps, or a tap and the sheet, share a download.
+    if (wdLoading[prefix]) return wdLoading[prefix];
     var url = baseUrl + 'wikidata/' + prefix + '.json';
     function attempt(n) {
       return fetch(url)
@@ -56,7 +59,10 @@ function initWikidataPopups(map, config) {
           return null;
         });
     }
-    return attempt(1);
+    return wdLoading[prefix] = attempt(1).then(function(data) {
+      delete wdLoading[prefix];               // a failure (null) is asked for again
+      return data;
+    });
   }
 
   function getWdPrefix(qid) {
@@ -68,8 +74,8 @@ function initWikidataPopups(map, config) {
     return szCompactNum(n);
   }
 
-  // Expose popup builder for use by wiki sidebar
-  map._buildWdPopup = buildPopupHTML;
+  // One loader and one cache for the page: the place sheet (210) and the Wiki
+  // panel (410) use them too.
   map._wdCache = wdCache;
   map._fetchWdChunk = fetchWdChunk;
   map._getWdPrefix = getWdPrefix;
@@ -120,24 +126,16 @@ function initWikidataPopups(map, config) {
   }
 
   // Build the "Directions" button used inside wiki/feature popups.
-  // Mirrors the placeSearchPin one so the user gets the same flow
-  // regardless of how they discovered the destination.
-  // NOTE: see project_directions_button_duplicated.md memory.
-  // This is the WIKIDATA-FEATURE / FIND-RESULT copy of the
-  // Directions button. There's a near-identical sibling at line
-  // ~3635 (search-pin path). Any click-handler change here MUST
-  // be applied to BOTH copies or only one popup-source gets the
-  // new behaviour.
+  // The other places with this button (a search pin's popup, 300
+  // _szPlacePopupDOM; the place sheet, 210; the Find cards, 240) call the
+  // same streetzimRouting.directionsTo, which decides where the route starts.
   function buildDirectionsButton(lat, lon, name) {
     var btn = document.createElement('button');
     btn.className = 'pin-directions';
     btn.textContent = szT('popup.directions_to_here', 'Directions to here');
     btn.style.marginTop = '8px';
     btn.addEventListener('click', function(ev) {
-      if (!window.streetzimRouting ||
-          typeof window.streetzimRouting.open !== 'function') {
-        return;
-      }
+      if (!canRoute()) return;
       // Close the parent popup BEFORE opening directions — otherwise
       // it lingers above the route asking the user to choose
       // "Directions to here" again. Walk to the maplibregl-popup
@@ -166,33 +164,17 @@ function initWikidataPopups(map, config) {
           }
         }
       } catch (e3) {}
-      window.streetzimRouting.open();
-      window.streetzimRouting.setDest(lat, lon, name || undefined);
-      var cached = window.__streetzimLastLoc;
-      var fresh = cached && (Date.now() - cached.ts) < 10 * 60 * 1000;
-      if (fresh) {
-        window.streetzimRouting.setOrigin(
-          cached.lat, cached.lon, SZ_HERE);
-      } else if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          function(pos) {
-            window.__streetzimLastLoc = {
-              lat: pos.coords.latitude, lon: pos.coords.longitude, ts: Date.now()
-            };
-            window.streetzimRouting.setOrigin(
-              pos.coords.latitude, pos.coords.longitude, SZ_HERE);
-          },
-          function() {},
-          { enableHighAccuracy: false, maximumAge: 60000, timeout: 8000 });
-      }
+      window.streetzimRouting.directionsTo(lat, lon, name || undefined);
     });
     return btn;
   }
 
+  function canRoute() {
+    return !!window.streetzimRouting && typeof window.streetzimRouting.directionsTo === 'function';
+  }
+
   // Build a popup DOM (rather than HTML string) so we can append an
-  // event-bound Directions button. The text content is the same as
-  // buildPopupHTML — wrapping HTML in a fresh div keeps that helper
-  // useful for the wiki sidebar (which still uses setHTML).
+  // event-bound Directions button; buildPopupHTML has the facts.
   // `links`: the place's bundled articles, preferred first
   // (_wikiArticleLinks); the first gets the button, any others a line of
   // language links under it.
@@ -210,8 +192,7 @@ function initWikidataPopups(map, config) {
     // Full bundled-article link — opens the in-ZIM wiki-article/<Title> page
     // (served by the drive SW) when this place has one.
     appendArticleLinks(box, links, null);
-    if (window.streetzimRouting
-        && typeof window.streetzimRouting.open === 'function') {
+    if (canRoute()) {
       box.appendChild(buildDirectionsButton(lngLat.lat, lngLat.lng, name));
     }
     return box;
@@ -258,8 +239,8 @@ function initWikidataPopups(map, config) {
   // within TAP_SLOP pixels (a fingertip on a POI's icon or name often misses
   // both, and the point itself sits in the gap between them); the popup
   // waits DOUBLE_TAP_MS so a double-tap zoom can cancel it; and only the
-  // latest tap's popup may open (a slow Wikidata chunk used to open a
-  // second popup after a later tap).
+  // latest tap's popup may open or fill in (a slow Wikidata chunk used to
+  // open a second popup after a later tap).
   var TAP_SLOP = 10;
   // Double-taps zoom; they must not open (or press) a popup. A tap within
   // DOUBLE_TAP_WINDOW ms and DOUBLE_TAP_DIST px of the previous one is the
@@ -298,7 +279,7 @@ function initWikidataPopups(map, config) {
   function onZoomGesture() {
     if (!lastTap || Date.now() - lastTap.at > ZOOM_AFTER_TAP_MS) return;
     cancelPendingTap();
-    tapSeq++;                 // a Wikidata chunk still loading must not open
+    tapSeq++;                 // a Wikidata chunk still loading must not fill it in
     if (currentPopup && popupSeq === lastTap.seq) {
       currentPopup.remove(); currentPopup = null;
     }
@@ -369,19 +350,39 @@ function initWikidataPopups(map, config) {
     }, DOUBLE_TAP_MS);
   });
 
+  // Other content for an open popup. It does not take the focus from where it
+  // is since (part 120, popup-focus); but a focus that is in the popup goes
+  // with the old content, and to the new one's first button, not to the page.
+  function refillPopup(popup, content) {
+    var el = popup.getElement && popup.getElement();
+    var inside = !!el && el.contains(document.activeElement);
+    if (popup.options) popup.options.focusAfterOpen = inside;
+    popup.setDOMContent(content);
+    if (popup.options) popup.options.focusAfterOpen = false;
+  }
+
+  // The name, the article links and Directions at once; the facts when their
+  // chunk is in (seconds, the first time: nothing at all showed until then,
+  // and the tap looked lost).
   function wikiPopup(e, feat, qid, seq) {
     var name = szDisplayLabelOf(feat.properties) || feat.properties.label || qid;
-    fetchWdChunk(getWdPrefix(qid)).then(function(chunk) {
-      if (seq !== tapSeq) return;
+    var prefix = getWdPrefix(qid);
+    function dom(chunk) {
       // In the map's language where its Wikipedia pack has the place (100).
       var wd = _wikiLocalFacts((chunk && chunk[qid]) ? chunk[qid] : null, qid);
-      popupSeq = seq;
-      currentPopup = new maplibregl.Popup({ maxWidth: '320px', offset: POPUP_OFFSET })
-        .setLngLat(e.lngLat)
-        .setDOMContent(buildWikiPopupDOM(name, wd, e.lngLat,
-                                         _wikiArticleLinks(qid, null)));
-      _szPopupGap(map, currentPopup);
-      currentPopup.addTo(map);
+      return buildWikiPopupDOM(name, wd, e.lngLat, _wikiArticleLinks(qid, null));
+    }
+    var popup = new maplibregl.Popup({ maxWidth: '320px', offset: POPUP_OFFSET })
+      .setLngLat(e.lngLat)
+      .setDOMContent(dom(wdCache[prefix]));
+    currentPopup = popup;
+    popupSeq = seq;
+    _szPopupGap(map, popup);
+    popup.addTo(map);
+    if (wdCache[prefix]) return;
+    fetchWdChunk(prefix).then(function(chunk) {
+      if (!chunk || !chunk[qid] || seq !== tapSeq || currentPopup !== popup || !popup.isOpen()) return;
+      refillPopup(popup, dom(chunk));
     });
   }
 
@@ -421,7 +422,7 @@ function initWikidataPopups(map, config) {
         || typeof window.__streetzimLookupPlace !== 'function') return;
     window.__streetzimLookupPlace(name, lat, lon).then(function(r) {
       if (!r || seq !== tapSeq || currentPopup !== popup || !popup.isOpen()) return;
-      popup.setDOMContent(placeDOM({
+      refillPopup(popup, placeDOM({
         // Overture's category, else the tile's ("copyshop"), which is
         // finer than the record's type ("shop").
         cat: r.cat || kind || r.s, subtype: r.s, ws: r.ws, p: r.p,
@@ -432,6 +433,8 @@ function initWikidataPopups(map, config) {
 
   // Change cursor on hover over clickable features
   map.on('mousemove', function(e) {
+    // The routing panel's crosshair stays: a tap there picks a route point.
+    if (window.streetzimRouting && window.streetzimRouting.panelActive) return;
     var queryOpts = {};
     var layers = getQueryLayers();
     if (layers) queryOpts.layers = layers;

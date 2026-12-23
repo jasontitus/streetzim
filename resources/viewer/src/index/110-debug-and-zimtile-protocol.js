@@ -28,14 +28,24 @@ function describeError(err) {
 function _szEscText(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
+// A website or social link out of the map data as something safe to open:
+// http(s) as it is, a bare host ("www.example.com") with https:// before it
+// (as written it would be a path inside the ZIM), anything else ('N/A',
+// a mail address, `javascript:`) ''.
+function szHttpUrl(v) {
+  if (typeof v !== 'string') return '';
+  var s = v.trim();
+  if (/^https?:\/\//i.test(s)) return s;
+  return /^[^\s\/:?#@.]+(\.[^\s\/:?#@.]+)+(:\d+)?([\/?#]|$)/.test(s) ? 'https://' + s : '';
+}
 function showFatalError(title, err, url) {
   var info = document.getElementById('info');
   if (!info) return;
   var html = '<h3>' + _szEscText(title) + '</h3>';
-  html += '<p style="white-space:normal;word-break:break-word;">' + describeError(err) + '</p>';
-  if (url) html += '<p style="font-size:8px;opacity:0.7;word-break:break-all;">URL: ' + url + '</p>';
-  html += '<p style="font-size:8px;opacity:0.7;">UA: ' + (navigator.userAgent || '?').substring(0, 80) + '</p>';
-  html += '<p style="font-size:8px;opacity:0.7;">Base: ' + baseUrl + '</p>';
+  html += '<p style="white-space:normal;word-break:break-word;">' + _szEscText(describeError(err)) + '</p>';
+  if (url) html += '<p style="font-size:8px;opacity:0.7;word-break:break-all;">URL: ' + _szEscText(url) + '</p>';
+  html += '<p style="font-size:8px;opacity:0.7;">UA: ' + _szEscText((navigator.userAgent || '?').substring(0, 80)) + '</p>';
+  html += '<p style="font-size:8px;opacity:0.7;">Base: ' + _szEscText(baseUrl) + '</p>';
   html += '<p style="font-size:9px;"><a href="#" id="debug-show" style="color:var(--szd-link, #2563eb);">' +
     _szEscText(szT('fatal.show_debug_log', 'Show debug log')) + '</a></p>';
   info.innerHTML = html;
@@ -95,6 +105,9 @@ dbg('boot', { href: window.location.href, baseUrl: baseUrl, ua: navigator.userAg
           return { data: buf };
         })
         .catch(function(err) {
+          // Dropped by MapLibre (the tile left the view), not failed: every
+          // pan does it, and logging them pushed the real errors out.
+          if (signal && signal.aborted) throw err;
           dbg('tile fetch failed', 'attempt', n, url, describeError(err));
           // A 404 is definitive (tile outside the bbox / beyond the baked
           // satellite zoom): retrying it four times held one of the six
@@ -110,10 +123,16 @@ dbg('boot', { href: window.location.href, baseUrl: baseUrl, ua: navigator.userAg
           // Otherwise (a dropped request, a transient 5xx) back off for
           // ~7.5 s in all — long enough to come out of a tunnel
           // (docs/mobile-browser-review.md §A5).
-          if (n < 5 && !signal.aborted) {
-            return new Promise(function(resolve) {
-              setTimeout(function() { resolve(attempt(n + 1)); },
-                         500 * Math.pow(2, n - 1) + Math.random() * 300);
+          if (n < 5) {
+            return new Promise(function(resolve, reject) {
+              var timer = setTimeout(function() {
+                if (signal) signal.removeEventListener('abort', dropped);
+                resolve(attempt(n + 1));
+              }, 500 * Math.pow(2, n - 1) + Math.random() * 300);
+              // Dropped while waiting: give the slot back now, not when the
+              // wait (up to ~4 s) is over.
+              function dropped() { clearTimeout(timer); reject(err); }
+              if (signal) signal.addEventListener('abort', dropped, { once: true });
             });
           }
           throw err;

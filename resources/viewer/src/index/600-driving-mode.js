@@ -225,6 +225,9 @@
       fallbackTimer: null,
       lastBearing: null,
       offRouteSince: 0,
+      offRouteSaid: false, // the "Off route" banner is up: read out once
+      reroutes: 0,         // counts the re-routes asked for: the newest one's result counts
+      rerouteFrom: null,   // { lat, lon, at } of that one
       lastTick: 0,
       userMarker: null,    // maplibregl.Marker rendering the blue "you are here" dot
       gotFirstFix: false,
@@ -411,8 +414,11 @@
     var statusTextEl = document.getElementById('drive-status-text');
     var rerouteBtn = document.getElementById('drive-reroute-btn');
 
+    // Read out as it changes, but not the distance off the route counting up
+    // with every fix (opts.quiet).
     function setStatus(msg, opts) {
       opts = opts || {};
+      if (statusTextEl) statusTextEl.setAttribute('aria-live', opts.quiet ? 'off' : 'polite');
       if (!msg) {
         statusEl.classList.remove('visible');
         if (statusTextEl) statusTextEl.textContent = '';
@@ -422,14 +428,26 @@
       if (statusTextEl) statusTextEl.textContent = msg;
       if (rerouteBtn) {
         rerouteBtn.style.display = opts.showReroute ? 'inline-block' : 'none';
-        rerouteBtn.disabled = !!state.reroutePending;
-        rerouteBtn.textContent = state.reroutePending ? szT('drive.rerouting', 'Re-routing…') : szT('drive.reroute', 'Re-route');
+        rerouteBtn.disabled = !canReroute();
+        rerouteBtn.textContent = rerouteBtn.disabled ? szT('drive.rerouting', 'Re-routing…') : szT('drive.reroute', 'Re-route');
       }
       statusEl.classList.add('visible');
     }
 
+    // Not twice from the same place at once; but a route from here can take a
+    // minute on the main thread, and the driver is elsewhere by then.
+    var REROUTE_AGAIN_MS = 8000, REROUTE_AGAIN_M = 150;
+    function canReroute() {
+      var from = state.reroutePending && state.rerouteFrom;
+      return !from || Date.now() - from.at >= REROUTE_AGAIN_MS
+        || haversine(from.lat, from.lon, state.lastLat, state.lastLon) >= REROUTE_AGAIN_M;
+    }
+    function sayRerouting() {
+      setStatus(szT('drive.rerouting_from_here', 'Re-routing from current location…'), { showReroute: true });
+    }
+
     rerouteBtn.addEventListener('click', function() {
-      if (state.reroutePending) return;
+      if (!canReroute()) return;
       if (state.lastLat == null || state.lastLon == null) {
         setStatus(szT('drive.waiting_gps', 'Waiting for GPS fix…'));
         return;
@@ -438,21 +456,33 @@
         setStatus(szT('drive.no_destination', 'No destination set'));
         return;
       }
+      var mine = ++state.reroutes;
       state.reroutePending = true;
-      setStatus(szT('drive.rerouting_from_here', 'Re-routing from current location…'), { showReroute: true });
+      state.rerouteFrom = { lat: state.lastLat, lon: state.lastLon, at: Date.now() };
+      stopRoute();           // the one from the place before
+      sayRerouting();
+      setTimeout(function() {  // the button again, should no fix come
+        if (state.reroutePending && mine === state.reroutes) sayRerouting();
+      }, REROUTE_AGAIN_MS);
+      // Pending until the route from here is known: the snap and the search
+      // take seconds. The banner used to be cleared, and the button freed, at
+      // once, and a failure was said only in the hidden panel.
+      whenRouteSettled(function(outcome, text) {
+        if (!state.reroutePending || mine !== state.reroutes) return;  // navigation ended, or asked again
+        state.reroutePending = false;
+        state.offRouteSince = 0;
+        // The old line is still there to follow, and the button to try again.
+        if (outcome === 'failed' || outcome === 'no-route') setStatus(text, { showReroute: true });
+        else setStatus('');
+      });
       // setOriginFromLatLon triggers computeAndDrawRoute, which updates
       // lastRoute + calls driveMode.setRoute on success. One tick of
-      // yield so the "Re-routing…" status paints before A* runs.
+      // yield so the "Re-routing…" status paints before the search runs.
       setTimeout(function() {
-        try {
-          setOriginFromLatLon(state.lastLat, state.lastLon, SZ_HERE);
-        } finally {
-          state.reroutePending = false;
-          // setStatus('') will be called by the next onPosition if the new
-          // route puts us back on track. Clear the banner optimistically.
-          setStatus('');
-          state.offRouteSince = 0;
-        }
+        if (!state.reroutePending || mine !== state.reroutes) return;
+        // The start field is not being edited: the panel is hidden.
+        window.__streetzim_originBeingEdited = false;
+        setOriginFromLatLon(state.lastLat, state.lastLon, SZ_HERE);
       }, 0);
     });
 
@@ -577,16 +607,21 @@
 
       // Off-route detection — more than offM metres off for offMs
       // (60 m / 6 s driving; see MODE_PRESETS).
-      if (proj.offMeters > preset.offM) {
+      if (state.reroutePending) {
+        // "Re-routing…" until the new route is known (rerouteBtn).
+        if (rerouteBtn.disabled && canReroute()) sayRerouting();
+      } else if (proj.offMeters > preset.offM) {
         if (!state.offRouteSince) state.offRouteSince = Date.now();
         if (Date.now() - state.offRouteSince > preset.offMs) {
           // One value with its unit, in the reader's units, so "120 m" stays
           // in that order in a right-to-left table (formatDistanceLocalized
           // returns an szLtr run).
           setStatus(szT('drive.off_route', 'Off route ({dist})', { dist: formatDistanceLocalized(proj.offMeters, unit) }),
-                    { showReroute: true });
+                    { showReroute: true, quiet: state.offRouteSaid });
+          state.offRouteSaid = true;
         }
       } else {
+        state.offRouteSaid = false;
         state.offRouteSince = 0;
         setStatus('');
       }
@@ -635,12 +670,14 @@
     var api = {
       get active() { return state.active; },
       setRoute: function(r) { state.route = r; state.lastBearing = null; },
+      // Returns whether navigation is on. The routing panel says why not: the
+      // HUD, with its own status line, is not shown then.
       enter: function(mode) {
-        if (state.active) return;
-        if (!lastRoute) return;
+        if (state.active) return true;
+        if (!lastRoute) return false;
         if (!navigator.geolocation) {
-          setStatus(szT('drive.no_geolocation', 'Geolocation not supported in this browser'));
-          return;
+          setRoutingStatus(szT('drive.no_geolocation', 'Geolocation not supported in this browser'), 'failed');
+          return false;
         }
         state.mode = MODE_PRESETS[mode] ? mode : 'drive';
         state.active = true;
@@ -699,12 +736,14 @@
           // only the HUD was hidden, leaving the page with no UI and
           // no way back short of a reload.
           api.exit();
-          setStatus(szT('drive.tracking_failed', 'Could not start location tracking'));
+          setRoutingStatus(szT('drive.tracking_failed', 'Could not start location tracking'), 'failed');
         }
+        return state.active;
       },
       exit: function() {
         if (!state.active) return;
         state.active = false;
+        state.reroutePending = false;
         releaseWakeLock();
         if (state.watchId != null) {
           try { navigator.geolocation.clearWatch(state.watchId); } catch (e) {}
@@ -739,6 +778,7 @@
         state.route = null;
         state.lastBearing = null;
         state.offRouteSince = 0;
+        state.offRouteSaid = false;
         state.userPerspective = false;
         recenterBtn.style.display = 'none';
       }
@@ -746,25 +786,54 @@
     return api;
   })();
 
+  // Start navigation on the drawn route, with the go row showing it: the
+  // mode's own button is "Exit", the others go. Returns whether it started.
+  function startDriveMode(mode) {
+    leaveField('origin');    // a phone may leave the cursor there
+    leaveField('dest');
+    try {
+      if (!driveMode.enter(mode)) return false;
+    } catch (e) {
+      // Not half in it, with the panel hidden and no way back.
+      try { driveMode.exit(); } catch (e2) {}
+      resetGoButtons();
+      throw e;
+    }
+    Object.keys(modeBtns).forEach(function(m) {
+      if (m === mode) {
+        modeBtns[m].classList.add('active-mode');
+        modeBtns[m].textContent = szT('drive.exit_button', 'Exit');
+      } else {
+        modeBtns[m].classList.add('hidden-mode');
+      }
+    });
+    return true;
+  }
+
+  // Back to the panel. A re-route that found none kept the old line, to
+  // follow: beside the panel's boxes it is another route than theirs.
+  function leaveDriveMode() {
+    driveMode.exit();
+    resetGoButtons();
+    if (!routeIsCurrent()) dropRoute();
+  }
+
   Object.keys(modeBtns).forEach(function(mode) {
     modeBtns[mode].addEventListener('click', function() {
-      if (!lastRoute) return;
       if (driveMode.active) {
-        driveMode.exit();
-        resetGoButtons();
+        leaveDriveMode();
         return;
       }
-      driveMode.enter(mode);
-      if (driveMode.active) {
-        Object.keys(modeBtns).forEach(function(m) {
-          if (m === mode) {
-            modeBtns[m].classList.add('active-mode');
-            modeBtns[m].textContent = szT('drive.exit_button', 'Exit');
-          } else {
-            modeBtns[m].classList.add('hidden-mode');
-          }
-        });
+      if (!lastRoute) return;
+      if (!routeIsCurrent()) {
+        // The line on the map is for other ends than the boxes': plan theirs,
+        // unless that is under way.
+        if (!routeComputing && !originSnapping && !destSnapping && originNode !== -1 && destNode !== -1) {
+          computeAndDrawRoute();
+        }
+        return;
       }
+      startDriveMode(mode);
     });
   });
 

@@ -219,6 +219,7 @@ function initFindChips(map) {
       btn.type = 'button';
       btn.className = 'find-chip';
       btn.dataset.chip = c.id;
+      btn.setAttribute('aria-pressed', 'false');   // _findChipPaintActive
       var emoji = document.createElement('span');
       emoji.setAttribute('aria-hidden', 'true');
       emoji.textContent = c.emoji;
@@ -239,12 +240,8 @@ function initFindChips(map) {
           // ZIM lacks) used to leave the search box reading
           // "Loading food & drink…" for ever, with only a console warning.
           console.warn('[streetzim] chip load failed:', err);
-          var si = document.getElementById('search-input');
-          if (si && _chipOrigPlaceholder) {
-            si.placeholder = _chipOrigPlaceholder;
-            si.removeAttribute('data-sz-chip-loading');
-          }
-          _findChipPaintActive(null);
+          _chipRestorePlaceholder();
+          _findChipRepaint();
           _showFindToast(szT('find.could_not_load', 'Couldn\u2019t load {chip}', { chip: szChipInSentence(c.id, c.label) }));
         });
       };
@@ -287,8 +284,17 @@ function _findChipPaintActive(chipId) {
   if (!rail) return;
   var btns = rail.querySelectorAll('.find-chip');
   for (var i = 0; i < btns.length; i++) {
-    btns[i].classList.toggle('on', btns[i].dataset.chip === chipId);
+    var on = btns[i].dataset.chip === chipId;
+    btns[i].classList.toggle('on', on);
+    btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
   }
+}
+
+// A chip that did not load, or had nothing to show, is no longer the lit
+// one: the chip whose results are still open is, if any.
+function _findChipRepaint() {
+  var c = _findResultsState.activeChip;
+  _findChipPaintActive(c ? c.id : null);
 }
 
 // Whole-chip arrays (pre-geo-shard ZIMs) run to 100 MB+ each; keeping
@@ -325,6 +331,9 @@ function _findFetchChipData(chipId) {
         if (failed === subs.length) {
           throw new Error('chip-' + chipId + ': all ' + failed + ' buckets failed');
         }
+        // An incomplete list is shown but not kept: the next tap asks for
+        // the missing buckets again.
+        if (failed && _findChipCache.get(chipId) === p) _findChipCache.delete(chipId);
         var out = [];
         for (var i = 0; i < blobs.length; i++) {
           for (var j = 0; j < blobs[i].length; j++) out.push(blobs[i][j]);
@@ -406,6 +415,29 @@ var _chipLoadSeq = 0;
 // restore, and left that text stuck after the first load was
 // superseded.
 var _chipOrigPlaceholder = null;
+function _chipRestorePlaceholder() {
+  var si = document.getElementById('search-input');
+  if (si && _chipOrigPlaceholder != null && si.hasAttribute('data-sz-chip-loading')) {
+    si.placeholder = _chipOrigPlaceholder;
+    si.removeAttribute('data-sz-chip-loading');
+  }
+}
+
+// The reader has gone on to something else (closed the results, picked a
+// search result, a photo's places): a chip still loading must not open its
+// strip, or fly the camera, over it.
+function _cancelChipLoad() {
+  _chipLoadSeq++;
+  _chipRestorePlaceholder();
+  _findChipRepaint();
+}
+
+// The strip's x, or Escape. clearFindResults alone is also how a render
+// clears the results before its own, so it cancels nothing.
+function _closeFindResults() {
+  clearFindResults();
+  _cancelChipLoad();
+}
 
 // Resolve a tapped chip against the chips THIS ZIM actually has. The rail is
 // built from EXPLORE_CHIPS before the category manifest arrives —
@@ -448,22 +480,22 @@ async function _findResolveChipDef(chipDef) {
 
 async function loadChipOnMap(map, chipDef, opts) {
   opts = opts || {};
+  // Numbered before the first wait: a tap or a close during it counts.
+  var mySeq = ++_chipLoadSeq;
   var _resolved = await _findResolveChipDef(chipDef);
+  if (mySeq !== _chipLoadSeq) return;
   if (!_resolved) {
+    _chipRestorePlaceholder();   // an earlier chip's, which this tap ended
     _findChipUnavailable(chipDef);
-    _findChipPaintActive(null);
+    _findChipRepaint();
     return;
   }
   chipDef = _resolved;
-  var mySeq = ++_chipLoadSeq;
   _findChipPaintActive(chipDef.id);
-  // Stash the active chip on the find state so "Search this area"
-  // (the pill that appears when the user pans the map) can re-fetch
-  // the chip's FULL dataset instead of just re-filtering the
-  // already-loaded result set. Without this, panning from SF to
-  // LA and clicking the pill kept showing SF restaurants because
-  // the items array only had SF-area data.
-  _findResultsState.activeChip = chipDef;
+  // _findResultsState.activeChip, which "Search this area" and the
+  // sub-filters go by, stays the chip whose results are on screen until
+  // these are (renderFindResultsFromStash sets it, from the stash's
+  // chipId): this one may yet fail or find nothing.
   // Show progress in the search input as a placeholder so the user
   // sees "loading" for the chip they tapped without a separate
   // status surface.
@@ -479,12 +511,6 @@ async function loadChipOnMap(map, chipDef, opts) {
   if (searchInput) {
     searchInput.placeholder = szT('find.loading_chip', 'Loading {chip}…', { chip: szChipInSentence(chipDef.id, chipDef.label) });
     searchInput.setAttribute('data-sz-chip-loading', '');
-  }
-  function restorePlaceholder() {
-    if (searchInput && _chipOrigPlaceholder != null) {
-      searchInput.placeholder = _chipOrigPlaceholder;
-      searchInput.removeAttribute('data-sz-chip-loading');
-    }
   }
   var catManifest = await _findFetchCatManifest();
   if (mySeq !== _chipLoadSeq) return;
@@ -549,12 +575,12 @@ async function loadChipOnMap(map, chipDef, opts) {
       }
     }
     if (mySeq !== _chipLoadSeq) return;
-    restorePlaceholder();
+    _chipRestorePlaceholder();
     if (!_merged.length) {
       _showFindToast(_mFailed
         ? szT('find.could_not_load', 'Couldn\u2019t load {chip}', { chip: szChipInSentence(chipDef.id, chipDef.label) })
         : szT('find.none_in_map', 'No {chip} in this map', { chip: szChipInSentence(chipDef.id, chipDef.label) }));
-      _findChipPaintActive(null);
+      _findChipRepaint();
       return;
     }
     if (_mPartial) {
@@ -596,22 +622,22 @@ async function loadChipOnMap(map, chipDef, opts) {
     } catch (err) {
       console.warn('[streetzim] chip shard load failed:', err);
       if (mySeq !== _chipLoadSeq) return;
-      restorePlaceholder();
-      _findChipPaintActive(null);
+      _chipRestorePlaceholder();
+      _findChipRepaint();
       _showFindToast(szT('find.could_not_load', 'Couldn\u2019t load {chip}', { chip: szChipInSentence(chipDef.id, chipDef.label) }));
       return;
     }
     if (!res || mySeq !== _chipLoadSeq) return;  // superseded while loading
-    restorePlaceholder();
+    _chipRestorePlaceholder();
     if (!res.records.length) {
       if (res.failed) {
         _showFindToast(szT('find.could_not_load', 'Couldn\u2019t load {chip}', { chip: szChipInSentence(chipDef.id, chipDef.label) }));
-        if (!opts.requireInBounds) _findChipPaintActive(null);
+        _findChipRepaint();
       } else if (opts.requireInBounds) {
         _showFindToast(szT('find.none_in_area', 'No {chip} in this area', { chip: szChipInSentence(chipDef.id, chipDef.label) }));
       } else {
         _showFindToast(szT('find.none_in_map', 'No {chip} in this map', { chip: szChipInSentence(chipDef.id, chipDef.label) }));
-        _findChipPaintActive(null);
+        _findChipRepaint();
       }
       return;
     }
@@ -641,19 +667,19 @@ async function loadChipOnMap(map, chipDef, opts) {
   } catch (err) {
     console.warn('[streetzim] chip fetch failed:', err);
     if (mySeq !== _chipLoadSeq) return;  // a newer chip owns the UI now
-    restorePlaceholder();
-    _findChipPaintActive(null);
+    _chipRestorePlaceholder();
+    _findChipRepaint();
     _showFindToast(szT('find.could_not_load', 'Couldn\u2019t load {chip}', { chip: szChipInSentence(chipDef.id, chipDef.label) }));
     return;
   }
   if (mySeq !== _chipLoadSeq) return;  // superseded while loading
-  restorePlaceholder();
+  _chipRestorePlaceholder();
   // An empty chip used to render an empty carousel with no word said.
   if (!Array.isArray(data) || !data.length) {
     _showFindToast(opts.requireInBounds
       ? szT('find.none_in_area', 'No {chip} in this area', { chip: szChipInSentence(chipDef.id, chipDef.label) })
       : szT('find.none_in_map', 'No {chip} in this map', { chip: szChipInSentence(chipDef.id, chipDef.label) }));
-    if (!opts.requireInBounds) _findChipPaintActive(null);
+    _findChipRepaint();
     return;
   }
 
@@ -718,10 +744,7 @@ async function loadChipOnMap(map, chipDef, opts) {
     // renderFindResultsFromStash then leaves the camera alone.
     fromView: !expanded,
   };
-  try {
-    sessionStorage.setItem(FIND_RESULTS_STASH_KEY, JSON.stringify(stash));
-  } catch (e2) {}
-  renderFindResultsFromStash(map);
+  renderFindResultsFromStash(map, stash);
 }
 
 // initExplore was the corner ⊕ Explore FAB that opened a chip
@@ -882,34 +905,19 @@ function _findResultCard(map, r, idx) {
   );
   dir.addEventListener('click', function(e) {
     e.stopPropagation();
-    if (window.streetzimRouting && window.streetzimRouting.open) {
-      window.streetzimRouting.open();
-      window.streetzimRouting.setDest(r.a, r.o, szFirstName(r.n) || '');
-      var cached = window.__streetzimLastLoc;
-      var fresh = cached && (Date.now() - cached.ts) < 10 * 60 * 1000;
-      if (fresh && window.streetzimRouting.setOrigin) {
-        window.streetzimRouting.setOrigin(cached.lat, cached.lon, SZ_HERE);
-      } else if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(function(pos) {
-          window.__streetzimLastLoc = {
-            lat: pos.coords.latitude, lon: pos.coords.longitude, ts: Date.now()
-          };
-          if (window.streetzimRouting.setOrigin) {
-            window.streetzimRouting.setOrigin(
-              pos.coords.latitude, pos.coords.longitude, SZ_HERE);
-          }
-        }, function() {}, { enableHighAccuracy: false, maximumAge: 60000, timeout: 8000 });
-      }
+    if (window.streetzimRouting && window.streetzimRouting.directionsTo) {
+      window.streetzimRouting.directionsTo(r.a, r.o, szFirstName(r.n) || '');
     }
   });
   actions.appendChild(dir);
   // Tap-to-call + tap-to-website actions when the place has them.
   // Stop propagation so the card-level click handler doesn't also
   // re-centre the camera under the user's finger.
-  function _miniBtn(emoji, title, href, target) {
+  function _miniBtn(emoji, label, title, href, target) {
     var a = document.createElement('a');
     a.href = href;
     a.title = title;
+    a.setAttribute('aria-label', label);   // not its emoji, nor a URL read out
     if (target) { a.target = target; a.rel = 'noopener'; }
     a.textContent = emoji;
     a.style.cssText = (
@@ -922,12 +930,11 @@ function _findResultCard(map, r, idx) {
     return a;
   }
   if (r.p) {
-    actions.appendChild(_miniBtn('📞', r.p,
+    actions.appendChild(_miniBtn('📞', szT('place.phone', 'Phone'), r.p,
       'tel:' + String(r.p).replace(/\s+/g, '')));
   }
-  if (r.ws) {
-    actions.appendChild(_miniBtn('🌐', r.ws, r.ws, '_blank'));
-  }
+  var site = szHttpUrl(r.ws);
+  if (site) actions.appendChild(_miniBtn('🌐', szT('place.website', 'Website'), site, site, '_blank'));
   card.appendChild(actions);
 
   // Tap (not on a sub-button) does two things:
@@ -941,6 +948,16 @@ function _findResultCard(map, r, idx) {
   card.addEventListener('click', function() {
     _setActiveResult(map, idx, /*flyTo*/true);
     _showPlaceDetail(map, r, idx);
+  });
+  // Reachable with Tab, which makes it the current card: Enter opens that one
+  // (_findResultsKeydown).
+  card.tabIndex = 0;
+  card.setAttribute('role', 'group');
+  name.id = 'find-card-name-' + idx;
+  card.setAttribute('aria-labelledby', name.id);
+  card.addEventListener('focusin', function() {   // or one of its buttons
+    _findResultsState.keyCard = idx;
+    _settleActiveCard();
   });
   return card;
 }
@@ -958,6 +975,26 @@ function _findCenteredCardIdx() {
     if (d < bestDist) { bestDist = d; bestIdx = i; }
   }
   return bestIdx;
+}
+
+// Once the strip has come to rest: the current card is the one the keyboard
+// went to, else the centred one. Debounced so that a fast swipe, or an arrow
+// key held down, doesn't fly to every card on the way.
+function _settleActiveCard() {
+  clearTimeout(_findResultsState.scrollDebounce);
+  _findResultsState.scrollDebounce = setTimeout(function() {
+    var idx = _findResultsState.keyCard >= 0 ? _findResultsState.keyCard : _findCenteredCardIdx();
+    if (idx >= 0 && idx !== _findResultsState.active) {
+      _setActiveResult(_findResultsState.map, idx, /*flyTo*/true);
+    }
+  }, 120);
+}
+
+function _focusCard(idx) {
+  var track = _findResultsState.track, card = track && track.children[idx];
+  // preventScroll: scrolling a card into view can move the page with it
+  // (_scrollCarouselTo).
+  if (card) { try { card.focus({ preventScroll: true }); } catch (e) {} }
 }
 
 function _scrollCarouselTo(idx) {
@@ -986,6 +1023,7 @@ function _setActiveResult(map, idx, flyTo) {
       || idx >= _findResultsState.items.length) return;
   var prev = _findResultsState.active;
   _findResultsState.active = idx;
+  if (_findResultsState.keyCard !== idx) _findResultsState.keyCard = -1;   // a tapped pin's, say
   // Card highlight.
   var track = _findResultsState.track;
   if (track) {
@@ -1101,6 +1139,7 @@ function clearFindResults() {
   _findResultsState.items = null;
   _findResultsState.origin = null;
   _findResultsState.active = -1;
+  _findResultsState.keyCard = -1;
   if (_findResultsState.scrollDebounce) {
     clearTimeout(_findResultsState.scrollDebounce);
     _findResultsState.scrollDebounce = null;

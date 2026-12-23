@@ -1,12 +1,12 @@
-// Read map config from embedded JSON (with retry — on Windows kiwix-desktop
-// the first fetch after ZIM load can occasionally fail before the internal
-// server is ready).
-function fetchConfig(n) {
-  var url = baseUrl + 'map-config.json';
-  dbg('fetch map-config.json', 'attempt', n, url);
+// A JSON file the page cannot do without, with retry: on Windows
+// kiwix-desktop the first fetches after ZIM load can occasionally fail
+// before the internal server is ready.
+function fetchZimJson(name, n) {
+  var url = baseUrl + name;
+  dbg('fetch ' + name, 'attempt', n, url);
   return fetch(url)
     .then(function(r) {
-      dbg('map-config.json response', r.status, r.statusText, 'type=' + r.type);
+      dbg(name + ' response', r.status, r.statusText, 'type=' + r.type);
       if (!r.ok) {
         var e = new Error('HTTP ' + r.status + ' ' + r.statusText);
         e.status = r.status;
@@ -18,7 +18,7 @@ function fetchConfig(n) {
       return r.json();
     })
     .catch(function(err) {
-      dbg('map-config.json fetch failed', 'attempt', n, describeError(err));
+      dbg(name + ' fetch failed', 'attempt', n, describeError(err));
       // 404 (no ZIM), 500 (a ZIM that does not open) and the worker's
       // "No ZIM loaded" 503 are definitive; only network hiccups and the
       // upstream 503 (already retried for ~8 s by the worker) get more.
@@ -26,7 +26,7 @@ function fetchConfig(n) {
                                (err.status === 503 && !err.upstream));
       if (n < 4 && !definitive) {
         return new Promise(function(resolve) {
-          setTimeout(function() { resolve(fetchConfig(n + 1)); }, 400 * n);
+          setTimeout(function() { resolve(fetchZimJson(name, n + 1)); }, 400 * n);
         });
       }
       // Re-throw with URL attached so the outer catch can show it.
@@ -34,6 +34,7 @@ function fetchConfig(n) {
       throw err;
     });
 }
+function fetchConfig(n) { return fetchZimJson('map-config.json', n); }
 // MapLibre's own control titles (zoom, compass, locate, attribution,
 // popup close) in the UI language; undefined keeps MapLibre's English.
 function _szMapLibreLocale() {
@@ -273,6 +274,15 @@ if (!window.__szUnsupported) fetchConfig(1)
     });
     map.addControl(geolocate, 'bottom-right');
     geolocate.on('geolocate', function(pos) { _onLocated(pos); });
+    // No fix, or one outside this map: MapLibre shows nothing for either
+    // when it is not tracking, and the tap looked dead. A refused
+    // permission too (it greys the button, which says nothing on a phone).
+    geolocate.on('error', function() {
+      _showFindToast(szT('maplibre.location_not_available', 'Location not available'));
+    });
+    geolocate.on('outofmaxbounds', function() {
+      _showFindToast(szHereLabel() + ' \u00b7 ' + szT('search.sign_elsewhere', 'Not on this map'));
+    });
 
     // #info, #attr-btn and the scale bar sit above MapLibre's attribution,
     // which wraps to more lines on a phone when the satellite credit joins

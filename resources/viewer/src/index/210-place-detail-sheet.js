@@ -17,6 +17,7 @@ function _showPlaceDetail(map, r, idx) {
   var panel = document.createElement('div');
   panel.id = 'place-detail';
   panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-modal', 'true');
   panel.setAttribute('aria-label', szT('place.details_label', 'Place details'));
   panel.style.cssText = (
     'position:fixed; left:0; right:0; bottom:var(--bottom-inset, 0px); z-index:1701;'
@@ -50,6 +51,7 @@ function _showPlaceDetail(map, r, idx) {
   var close = document.createElement('button');
   close.type = 'button';
   close.title = szT('common.close', 'Close');
+  close.setAttribute('aria-label', close.title);   // not its "×"
   close.textContent = '×';
   close.style.cssText = (
     'flex:0 0 auto; background:transparent; border:none;'
@@ -98,10 +100,11 @@ function _showPlaceDetail(map, r, idx) {
       function() { window.location.href =
         'tel:' + String(r.p).replace(/\s+/g, ''); }));
   }
-  if (r.ws) {
+  var site = szHttpUrl(r.ws);
+  if (site) {
     actions.appendChild(_detailActionBtn(
       szT('place.website', 'Website'), '🌐', false,
-      function() { window.open(r.ws, '_blank', 'noopener'); }));
+      function() { window.open(site, '_blank', 'noopener'); }));
   }
   // Full bundled Wikipedia article (in-ZIM) when this place has one; with
   // Wikipedia packs, the preferred language's, and the others below.
@@ -128,14 +131,15 @@ function _showPlaceDetail(map, r, idx) {
     info.appendChild(_detailFactRow(szT('place.phone', 'Phone'),
       szLtr(String(r.p)), 'tel:' + String(r.p).replace(/\s+/g, '')));
   }
-  if (r.ws) {
+  if (site) {
     info.appendChild(_detailFactRow(szT('place.website', 'Website'),
-      _detailHostname(r.ws), r.ws, '_blank'));
+      _detailHostname(site), site, '_blank'));
   }
-  if (Array.isArray(r.soc) && r.soc.length) {
+  var soc = Array.isArray(r.soc) ? r.soc.map(szHttpUrl).filter(Boolean) : [];
+  if (soc.length) {
     info.appendChild(_detailFactRow(szT('place.social', 'Social'),
-      szTn('place.links', r.soc.length, { one: '{n} link', other: '{n} links' }),
-      r.soc[0], '_blank'));
+      szTn('place.links', soc.length, { one: '{n} link', other: '{n} links' }),
+      soc[0], '_blank'));
   }
   // Coordinates (always available, useful for cross-app copy-paste)
   if (typeof r.a === 'number' && typeof r.o === 'number') {
@@ -151,8 +155,10 @@ function _showPlaceDetail(map, r, idx) {
   var wdSlot = document.createElement('div');
   wdSlot.style.cssText = 'margin-top:14px;';
   panel.appendChild(wdSlot);
-  if (r.wd && map && map._fetchWdChunk && map._getWdPrefix) {
-    var qid = String(r.wd);
+  // The place's own item (`q`); its brand's (`wd`, docs/search-records.md)
+  // only where it has none of its own.
+  if ((r.q || r.wd) && map && map._fetchWdChunk && map._getWdPrefix) {
+    var qid = String(r.q || r.wd);
     if (qid.charAt(0) !== 'Q') qid = 'Q' + qid; // tolerate stripped prefix
     var prefix = map._getWdPrefix(qid);
     map._fetchWdChunk(prefix).then(function(chunk) {
@@ -177,6 +183,26 @@ function _showPlaceDetail(map, r, idx) {
   document.body.appendChild(panel);
   _findResultsState.detailPanel = panel;
   _findResultsState.detailBackdrop = backdrop;
+  // Focus goes into the sheet, stays there (Tab goes round its buttons and
+  // links, also where the browser would skip links, as Safari does) and
+  // returns when it closes (_hidePlaceDetail). preventScroll: the sheet is
+  // still below the screen.
+  // Not back to a text box: that opens a phone's keyboard, and the search
+  // box's recent places.
+  var opener = document.activeElement;
+  _findResultsState.detailOpener = opener && !/^(INPUT|TEXTAREA|SELECT)$/.test(opener.tagName) ? opener : null;
+  panel.tabIndex = -1;                 // a click on its text keeps focus in it
+  panel.style.outline = 'none';
+  backdrop.addEventListener('mousedown', function(e) { e.preventDefault(); });
+  panel.addEventListener('keydown', function(e) {
+    if (e.key !== 'Tab') return;
+    var f = Array.prototype.slice.call(panel.querySelectorAll('button, a[href]'));
+    var at = f.indexOf(document.activeElement);
+    var to = e.shiftKey ? (at <= 0 ? f.length : at) - 1 : (at + 1) % f.length;
+    e.preventDefault();
+    f[to].focus();
+  });
+  try { close.focus({ preventScroll: true }); } catch (e) {}
 
   // Two RAFs so the slide-up animation runs from the offscreen state.
   requestAnimationFrame(function() {
@@ -192,6 +218,19 @@ function _hidePlaceDetail(opts) {
   var backdrop = _findResultsState.detailBackdrop;
   _findResultsState.detailPanel = null;
   _findResultsState.detailBackdrop = null;
+  var opener = _findResultsState.detailOpener;
+  _findResultsState.detailOpener = null;
+  // Only while focus is still in the sheet: a panel opened from it has its own.
+  if (panel && opener && opener !== document.body && opener.isConnected && opener.focus
+      && panel.contains(document.activeElement)) {
+    // A card: the current one, which "Nearby" may have changed.
+    if (opener.parentNode === _findResultsState.track) {
+      _focusCard(_findResultsState.active);
+      _scrollCarouselTo(_findResultsState.active);
+    } else {
+      try { opener.focus({ preventScroll: true }); } catch (e) {}
+    }
+  }
   // `instant: true` removes the sheet immediately rather than running
   // the 250 ms slide-down. Callers like _detailOpenDirections want
   // this so the routing panel they're about to open isn't visually
@@ -341,39 +380,15 @@ function _detailDistanceLine(r) {
 }
 
 function _detailOpenDirections(r) {
-  if (!window.streetzimRouting || !window.streetzimRouting.open) return;
+  if (!window.streetzimRouting || !window.streetzimRouting.directionsTo) return;
   // Close the bottom-sheet detail view INSTANTLY (no 250 ms slide-
   // down) so the routing panel underneath becomes visible
   // immediately. Without instant:true the user sees no UI change
   // for ~250 ms after tapping Directions while the sheet animates
   // away — felt like the click did nothing.
   _hidePlaceDetail({ instant: true });
-  // Kick off destination-cell prewarm IMMEDIATELY (before opening
-  // the panel + waiting on GPS resolution) so by the time A* runs
-  // the destination cell is already in cache. Combined with the
-  // GPS-cell prewarm shipped earlier, both endpoints' starting
-  // cells are warm before the route fires.
-  if (typeof window.__streetzim_prewarmRoutingCells === 'function'
-      && typeof r.a === 'number' && typeof r.o === 'number') {
-    window.__streetzim_prewarmRoutingCells([{ lat: r.a, lon: r.o }]);
-  }
-  window.streetzimRouting.open();
-  window.streetzimRouting.setDest(r.a, r.o, szFirstName(r.n) || '');
-  var cached = window.__streetzimLastLoc;
-  var fresh = cached && (Date.now() - cached.ts) < 10 * 60 * 1000;
-  if (fresh && window.streetzimRouting.setOrigin) {
-    window.streetzimRouting.setOrigin(cached.lat, cached.lon, SZ_HERE);
-  } else if (navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(function(pos) {
-      window.__streetzimLastLoc = {
-        lat: pos.coords.latitude, lon: pos.coords.longitude, ts: Date.now()
-      };
-      if (window.streetzimRouting.setOrigin) {
-        window.streetzimRouting.setOrigin(
-          pos.coords.latitude, pos.coords.longitude, SZ_HERE);
-      }
-    }, function() {}, { enableHighAccuracy: false, maximumAge: 60000, timeout: 8000 });
-  }
+  // The destination cell's prewarm and the start from the GPS are in there.
+  window.streetzimRouting.directionsTo(r.a, r.o, szFirstName(r.n) || '');
 }
 
 function _populateWikipediaExtract(slot, wd) {

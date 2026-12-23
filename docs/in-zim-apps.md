@@ -58,7 +58,9 @@ it changes with MapLibre.
 
 The `places.html` page ALSO understands `q=<text>` and `cat=<id>`
 fragments, so the Firebase `/drive` PWA shell can open it with a
-specific query or category pre-selected.
+specific query or category pre-selected. An id a chip had in earlier maps
+(`restaurants`, `cafes`) opens the chip that has it now; an unknown one is
+ignored.
 
 ## Search detail pages
 

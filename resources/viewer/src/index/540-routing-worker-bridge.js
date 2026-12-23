@@ -26,6 +26,7 @@
     if (typeof Worker !== 'function') {
       __routingCellsIndexForWorker = null;
       __routingWorkerReady = Promise.resolve(false);
+      dropWorkerModes();
       return __routingWorkerReady;
     }
     // Spawn from a blob: URL rather than a same-origin URL. Same-origin
@@ -39,13 +40,22 @@
     // graph data, false on any failure. findRoute awaits this so a
     // route requested before the worker is ready waits up briefly
     // rather than silently falling back to the main thread.
+    //
+    // A script that did not arrive (a reader still opening the file, a lost
+    // connection) is asked for again by the next route; a map without one
+    // (404), and a worker that did not start, stay on the main thread.
     var workerSrcUrl = baseUrl + 'routing-worker.js';
+    var askAgain = true;
     __routingWorkerReady = fetch(workerSrcUrl)
       .then(function(r) {
-        if (!r.ok) throw new Error('routing-worker.js HTTP ' + r.status);
+        if (!r.ok) {
+          askAgain = r.status >= 500;
+          throw new Error('routing-worker.js HTTP ' + r.status);
+        }
         return r.text();
       })
       .then(function(src) {
+        askAgain = false;
         var blob = new Blob([src], { type: 'application/javascript' });
         var blobUrl = URL.createObjectURL(blob);
         __routingWorker = new Worker(blobUrl);
@@ -53,14 +63,41 @@
       })
       .catch(function(err) {
         console.warn('[streetzim] routing worker init failed:', err);
+        if (askAgain) {
+          __routingWorkerReady = null;    // and the index stays, for the next try
+          return false;
+        }
         __routingCellsIndexForWorker = null;
         if (__routingWorker) {
           try { __routingWorker.terminate(); } catch (e) {}
           __routingWorker = null;
         }
         return false;
+      })
+      .then(function(ok) {
+        // Before anyone waiting on this goes on: a walk asked for already is
+        // planned again as a drive, not reported as failed.
+        if (!ok && !askAgain) dropWorkerModes();
+        return ok;
       });
     return __routingWorkerReady;
+  }
+
+  // Walking and cycling are planned by the worker alone. Without one (Kiwix's
+  // WKWebView on iOS and macOS) every such route ended in "Routing failed":
+  // offer cars only. The saved choice is kept, for a reader that has workers.
+  // Not under a walk being navigated (the worker crashed on a re-route): its
+  // line stays, and the next route planned without the worker drops them.
+  function dropWorkerModes() {
+    if (routingModes.length < 2 || driveMode.active) return;
+    routingModes = ['drive'];
+    if (travelRow) travelRow.style.display = 'none';
+    // The plan under way goes on, as a drive: this is not the user asking for
+    // another, which would call off a navigation start waiting for it.
+    var plan = navPlanSeq;
+    if (travelMode !== 'drive') setTravelMode('drive', false);
+    else syncTravelButtons();
+    navPlanSeq = plan;
   }
 
   function _installRoutingWorker() {
@@ -114,6 +151,7 @@
           + (err.message || err.type || 'unknown')));
         __routingWorkerReady = Promise.resolve(false);
         window.__streetzim_routingWorkerReady = false;
+        dropWorkerModes();
         resolve(false);
       });
       var workerBaseUrl;
@@ -198,7 +236,11 @@
   // and exits the inner loop early; the bridge then resolves the
   // route promise with a {_cancelled:true} sentinel that findRoute
   // recognises and turns into a no-op (no UI update, no fallback).
+  // The main-thread engine is stopped the same way, at its next yield.
+  var __mainThreadRun = 0;
+  var __mainThreadLatest = 0;   // the search started last (a cancel counts on, too)
   function cancelInFlightRoute() {
+    __mainThreadRun++;
     if (!__routingWorker || __routingWorkerInflight.size === 0) return;
     __routingWorkerInflight.forEach(function(_v, id) {
       try { __routingWorker.postMessage({ cmd: 'cancel', id: id }); }
@@ -312,84 +354,110 @@
     // The main-thread engine is the old-ZIM fallback and routes cars
     // only: never show its car route as a walking or cycling one.
     if (travel !== 'drive') {
+      if (__routingWorkerReady) dropWorkerModes();   // null: the script is asked for again
       throw new Error(travel + ' routing needs the routing worker');
     }
-    return findRouteMainThread(startNode, endNode);
+    return findRouteMainThread(startNode, endNode, picks);
   }
 
-  async function findRouteMainThread(startNode, endNode) {
-    // Spatial graphs route via the async-cell-loading path below; the
+  // A route that starts and ends on the same vertex has no edges: two equal
+  // points, as the worker gives, since a line, the camera and navigation
+  // need at least two.
+  function zeroLengthCoords(lat, lon) { return [[lon, lat], [lon, lat]]; }
+
+  // One search of a spatial graph on the main thread; null for none, or when
+  // `run` (findRouteSpatial, 530) was cancelled.
+  async function searchMainThread(startNode, endNode, run) {
+    // Long-distance routing wins big from the highway-tier two-pass:
+    // Tehran→Baghdad (~700 km) was 4-5 min single-pass full A* in
+    // Kiwix Desktop; two-pass measured ~10× fewer pops in the Python
+    // prototype (cloud/route_cli.py). For short routes the full A*
+    // is already fast and the two-pass overhead (BFS + leg stitching)
+    // would actually slow it down, so gate by crow-fly distance.
+    // Threshold of 100 km picked empirically: at 50 km the two-pass
+    // wins barely; at 100 km it dominates; at 200 km it's huge.
+    // Override via URL ?route=full or ?route=two-pass for testing.
+    var startCoords = await graph.nodeCoordsE7(startNode);
+    var endCoords = await graph.nodeCoordsE7(endNode);
+    var startLat = startCoords[0] / 1e7;
+    var startLon = startCoords[1] / 1e7;
+    var endLat = endCoords[0] / 1e7;
+    var endLon = endCoords[1] / 1e7;
+    var crow = haversine(startLat, startLon, endLat, endLon);
+    var override = new URLSearchParams(location.search).get('route');
+    var useTwoPass = override === 'two-pass'
+      || (override !== 'full' && crow > 100000);
+    // Long-route pre-cleanup. Drops all cached cells + yields to
+    // the event loop so the browser has a chance to GC before we
+    // start allocating again. Without this, an immediately-prior
+    // route (Kyoto→Oita) leaves the heap close to the limit, and
+    // the next long route (Tokyo→Oita) spills over and iOS Safari
+    // discards the page mid-A*. Threshold matches the two-pass
+    // gate above so it's only invoked when actually needed.
+    if (useTwoPass && graph && typeof graph.compact === 'function') {
+      graph.compact(0);
+      // Three short awaits give the browser real GC opportunities;
+      // a single 0ms timeout often isn't enough on Safari.
+      for (var i = 0; i < 3; i++) {
+        await new Promise(function(r) { setTimeout(r, 50); });
+      }
+      if (DEBUG_ROUTING) {
+        __routeDebugLabel = 'pre-route cleanup done (cells dropped)';
+        __debugPaint();
+      }
+    }
+    // Strategy chain: try the cheapest most-accurate option first,
+    // fall back only on failure.
+    //   1. Full A*  — most accurate; findRouteSpatialFiltered is
+    //      already two-stage internally (admissible → greedy).
+    //   2. Two-pass — only when full bails on a really long route.
+    // The 100-km threshold for forcing two-pass that we had earlier
+    // made cross-country routes WORSE in both time and accuracy
+    // when full A* would have finished. Always try full first.
+    var routeResult = null;
+    var t1 = performance.now();
+    if (override !== 'two-pass') {
+      routeResult = await findRouteSpatial(startNode, endNode, run);
+    }
+    if (routeResult) {
+      console.log('[route] full crow=' + (crow/1000).toFixed(0) +
+                  'km took ' + (performance.now() - t1).toFixed(0) + 'ms');
+    } else if (!run.noTwoPass && (override === 'two-pass' || run.bailed)) {
+      // Two-pass only when the full search ran out of budget (any
+      // distance) — same gate as the worker; an exhausted open set
+      // or a closed destination pocket means genuinely unreachable
+      // and is not retried.
+      console.log('[route] full bailed, trying two-pass...');
+      var t0 = performance.now();
+      routeResult = await findRouteSpatialTwoPass(startNode, endNode, run);
+      if (routeResult) {
+        console.log('[route] two-pass crow=' + (crow/1000).toFixed(0) +
+                    'km took ' + (performance.now() - t0).toFixed(0) + 'ms');
+      }
+    }
+    if (routeResult && !routeResult.coords.length) {
+      routeResult.coords = zeroLengthCoords(startLat, startLon);
+    }
+    return routeResult;
+  }
+
+  // `picks`: as routeOptions, the points an end in a sealed pocket is snapped
+  // to again.
+  async function findRouteMainThread(startNode, endNode, picks) {
+    // Spatial graphs route via the async-cell-loading path; the
     // inline monolithic A* beneath only works with a single typed array
     // of edges (graph.edges is undefined on spatial graphs).
     if (graph.isSpatial) {
-      // Long-distance routing wins big from the highway-tier two-pass:
-      // Tehran→Baghdad (~700 km) was 4-5 min single-pass full A* in
-      // Kiwix Desktop; two-pass measured ~10× fewer pops in the Python
-      // prototype (cloud/route_cli.py). For short routes the full A*
-      // is already fast and the two-pass overhead (BFS + leg stitching)
-      // would actually slow it down, so gate by crow-fly distance.
-      // Threshold of 100 km picked empirically: at 50 km the two-pass
-      // wins barely; at 100 km it dominates; at 200 km it's huge.
-      // Override via URL ?route=full or ?route=two-pass for testing.
+      // One search at a time, as with the worker: a newer route stops this one.
+      var runId = __mainThreadLatest = ++__mainThreadRun;
+      var run = { bailed: false, cancelled: function() { return runId !== __mainThreadRun; } };
       debugInit();
-      var startCoords = await graph.nodeCoordsE7(startNode);
-      var endCoords = await graph.nodeCoordsE7(endNode);
-      var startLat = startCoords[0] / 1e7;
-      var startLon = startCoords[1] / 1e7;
-      var endLat = endCoords[0] / 1e7;
-      var endLon = endCoords[1] / 1e7;
-      var crow = haversine(startLat, startLon, endLat, endLon);
-      var override = new URLSearchParams(location.search).get('route');
-      var useTwoPass = override === 'two-pass'
-        || (override !== 'full' && crow > 100000);
-      // Long-route pre-cleanup. Drops all cached cells + yields to
-      // the event loop so the browser has a chance to GC before we
-      // start allocating again. Without this, an immediately-prior
-      // route (Kyoto→Oita) leaves the heap close to the limit, and
-      // the next long route (Tokyo→Oita) spills over and iOS Safari
-      // discards the page mid-A*. Threshold matches the two-pass
-      // gate above so it's only invoked when actually needed.
-      if (useTwoPass && graph && typeof graph.compact === 'function') {
-        graph.compact(0);
-        // Three short awaits give the browser real GC opportunities;
-        // a single 0ms timeout often isn't enough on Safari.
-        for (var i = 0; i < 3; i++) {
-          await new Promise(function(r) { setTimeout(r, 50); });
-        }
-        if (DEBUG_ROUTING) {
-          __routeDebugLabel = 'pre-route cleanup done (cells dropped)';
-          __debugPaint();
-        }
-      }
-      // Strategy chain: try the cheapest most-accurate option first,
-      // fall back only on failure.
-      //   1. Full A*  — most accurate; findRouteSpatialFiltered is
-      //      already two-stage internally (admissible → greedy).
-      //   2. Two-pass — only when full bails on a really long route.
-      // The 100-km threshold for forcing two-pass that we had earlier
-      // made cross-country routes WORSE in both time and accuracy
-      // when full A* would have finished. Always try full first.
-      var routeResult = null;
-      var t1 = performance.now();
-      __mainThreadBailed = false;
-      if (override !== 'two-pass') {
-        routeResult = await findRouteSpatial(startNode, endNode);
-      }
-      if (routeResult) {
-        console.log('[route] full crow=' + (crow/1000).toFixed(0) +
-                    'km took ' + (performance.now() - t1).toFixed(0) + 'ms');
-      } else if (override === 'two-pass' || __mainThreadBailed) {
-        // Two-pass only when the full search ran out of budget (any
-        // distance) — same gate as the worker; an exhausted open set
-        // or a closed destination pocket means genuinely unreachable
-        // and is not retried.
-        console.log('[route] full bailed, trying two-pass...');
-        var t0 = performance.now();
-        routeResult = await findRouteSpatialTwoPass(startNode, endNode);
-        if (routeResult) {
-          console.log('[route] two-pass crow=' + (crow/1000).toFixed(0) +
-                      'km took ' + (performance.now() - t0).toFixed(0) + 'ms');
-        }
+      var routeResult = await findRoutePastPockets(startNode, endNode, picks || {}, run,
+        function(from, to) { return searchMainThread(from, to, run); });
+      if (run.cancelled()) {
+        // A newer search may be using the cells by now; else clean up as below.
+        if (runId === __mainThreadLatest && graph && typeof graph.compact === 'function') graph.compact(8);
+        return { _cancelled: true };
       }
       // Free up cell cache after EVERY route. iOS Safari discards
       // the page when heap stays near the limit even during idle
@@ -519,6 +587,7 @@
         coords.push(path[s][k]);
       }
     }
+    if (!coords.length) coords = zeroLengthCoords(endLat, endLon);
 
     return {
       coords: coords,

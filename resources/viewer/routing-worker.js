@@ -17,8 +17,6 @@
 //                                                 mode 'origin' (default) | 'dest' —
 //                                                 see snapNearestNode.
 //   options.popLimits (route)                     test hook, see findRouteSpatialFiltered
-//   {cmd:'getCoords', id, node}                 → {type:'coords-done', id, lat, lon}
-//   {cmd:'compact', keep?}                      → no reply
 //   {cmd:'cancel', id}                          → cooperatively stops the matching route
 //
 // Posting a new 'route' cancels any route still running in this
@@ -189,8 +187,6 @@ self.onmessage = function(e) {
     case 'init':      handleInit(msg);      break;
     case 'route':     handleRoute(msg);     break;
     case 'snap':      handleSnap(msg);      break;
-    case 'getCoords': handleGetCoords(msg); break;
-    case 'compact':   handleCompact(msg);   break;
     case 'cancel':    cancelledRoutes.add(msg.id); break;
     case 'prewarmCells': handlePrewarmCells(msg); break;
   }
@@ -363,37 +359,6 @@ function handleSnap(msg) {
       // set doesn't grow by one entry per snap over a long session.
       cancelledRoutes.delete(msg.id);
     });
-}
-
-function handleGetCoords(msg) {
-  if (!graph) {
-    return self.postMessage({
-      type: 'coords-done', id: msg.id, error: 'graph not loaded',
-    });
-  }
-  var n = msg.node | 0;
-  if (n < 0 || n >= graph.numNodes) {
-    return self.postMessage({
-      type: 'coords-done', id: msg.id, error: 'node out of range',
-    });
-  }
-  graph.nodeCoordsE7(n).then(function(coords) {
-    self.postMessage({
-      type: 'coords-done', id: msg.id,
-      lat: coords[0] / 1e7,
-      lon: coords[1] / 1e7,
-    });
-  }).catch(function(err) {
-    self.postMessage({
-      type: 'coords-done', id: msg.id, error: String(err),
-    });
-  });
-}
-
-function handleCompact(msg) {
-  if (graph && typeof graph.compact === 'function') {
-    graph.compact(msg.keep != null ? msg.keep : 8);
-  }
 }
 
 function debugStats(ctx, label, pops) {
@@ -1486,13 +1451,12 @@ async function findRouteSpatialFiltered(startNode, endNode, highwayOnly, ctx) {
 //     So scan the edge lists of every cell the pocket touches (already
 //     resident from step 1) for an edge whose source is outside the
 //     pocket and whose target is inside; any such entrance → false.
-// Only a pocket with no entrance in those cells is closed (ferry-only
-// island: Charlotte → Ocracoke took 43 s of two-pass cell thrash before
-// this check, 0.3 s after). An entrance whose source vertex lives in a
-// neighbouring cell that the pocket itself does not touch is missed;
-// that needs a pocket straddling a cell boundary whose only entrance
-// comes from a third cell — accepted, and the consequence is just the
-// old behaviour (full budget spent, "No route found").
+// Only a pocket with no entrance there is closed (ferry-only island:
+// Charlotte → Ocracoke took 43 s of two-pass cell thrash before this
+// check, 0.3 s after). The cells around the pocket's are scanned too: an
+// edge lives in its source's cell. An entrance longer than a cell, from
+// farther away, is missed, and a reachable place is then "No route found";
+// cells are far larger than road segments, ferries aside.
 async function destComponentClosed(startNode, endNode, ctx) {
   var travel = travelMode(ctx && ctx.options && ctx.options.travel);
   var seen = new Set([endNode]);

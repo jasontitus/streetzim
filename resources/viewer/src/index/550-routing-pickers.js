@@ -12,12 +12,7 @@
     // input plus "loading routing data…" status reads as "the click
     // did nothing." The retry below will then snap to the nearest
     // node and overwrite the marker once the graph is up.
-    var visible = szIsHere(label) ? szHereLabel() : (label || coordLabel(lat, lon));
-    if (which === 'origin') {
-      originInput.value = visible;
-      originInput._szHere = szIsHere(label);  // as setOriginFromLatLon does
-    }
-    else                    destInput.value   = visible;
+    showEnd(which);
     setRoutingStatus(szT('routing.loading_data', 'Loading routing data…'), 'loading');
     loadGraph();
     var tries = 0;
@@ -27,8 +22,9 @@
         clearInterval(retry);
       } else if (graph) {
         clearInterval(retry);
-        if (which === 'origin') setOriginFromLatLon(lat, lon, label);
-        else setDestFromLatLon(lat, lon, label);
+        // The same pick again, not a newer one.
+        if (which === 'dest') snapDest(lat, lon, label);
+        else snapOrigin(lat, lon, label);
       } else if (!loadGraphInflight || tries > 6000) {
         // The load settled without producing a graph (fetch/parse
         // failed) — or a 10-minute hard cap. Used to give up after a
@@ -36,7 +32,8 @@
         // index load over Kiwix on iOS, so the pick was dropped even
         // though the graph arrived a few seconds later.
         clearInterval(retry);
-        setRoutingStatus(szT('routing.load_failed', 'Could not load routing data'), 'failed');
+        unsetEnd(which);
+        endWithoutRoute('failed', szT('routing.load_failed', 'Could not load routing data'));
       }
     }, 100);
     return true;
@@ -46,19 +43,41 @@
   // to show in the input; if omitted, a lat/lon coord label is used.
   var originSnapSeq = 0;
   var destSnapSeq = 0;
-  // The points as picked (before snapping): a travel-mode change snaps
-  // them again for the new mode, which may use different vertices.
+  // The points as picked (before snapping), with their labels as given: a
+  // travel-mode change snaps them again for the new mode, which may use
+  // different vertices.
   var originPick = null;
   var destPick = null;
   // The router moved this end off the point picked (a road cut off from
   // the rest): the marker sits on the new road until the end is picked again.
-  // originSnap / destSnap keep the pick's own snap ({node, coordE7}): when
-  // the other end changes, a moved end goes back to it and the new route
-  // decides afresh whether to move it.
+  // originSnap / destSnap keep the pick and its own snap ({node, coordE7, pick})
+  // as long as the end is set: when the other end changes, a moved end goes
+  // back to it and the new route decides afresh whether to move it.
   var originMoved = false;
   var destMoved = false;
   var originSnap = null;
   var destSnap = null;
+  // An end picked and still being snapped (or waiting for the graph, to be):
+  // its node is the one before it, or -1 when it is snapped again for another
+  // travel mode.
+  var originSnapping = false;
+  var destSnapping = false;
+  // Counts the choices of a start: a pick, a map tap, typing in its field, a
+  // request for the device's position, Clear. Not a snap of the same point
+  // again (setTravelMode, queueGraphPick). A location lookup takes seconds;
+  // its fix is used only when nothing newer was chosen (originFromDevice).
+  var originChoice = 0;
+  var originLookup = 0;      // the choice a running lookup is for
+  var heldFix = null;        // { lat, lon, choice }: see holdFix
+  // Why there is no route for the ends as picked: { state, text, end }, the
+  // status line and the end at fault (none for a route not found, or data not
+  // loaded). Said again, in place of "Enter ...", when the other end lands or
+  // a field is left, until that end (with none at fault, either) is chosen
+  // again.
+  var endProblem = null;
+  function clearProblem(which) {
+    if (endProblem && (!endProblem.end || endProblem.end === which)) endProblem = null;
+  }
   function unmoveDest() {
     if (!destMoved || !destSnap) return;
     destNode = destSnap.node;
@@ -84,45 +103,172 @@
                                   : szT('routing.snapping_path', 'Finding nearest path...');
   }
 
+  // The pick an end is set to (or being snapped to), null when it is not set.
+  function pickOf(which) {
+    return which === 'origin' ? (originSnapping ? originPick : originSnap && originSnap.pick)
+                              : (destSnapping ? destPick : destSnap && destSnap.pick);
+  }
+  // The end's field says what the end is again: the picked place, not what
+  // was typed since and not picked.
+  function showEnd(which) {
+    var pick = pickOf(which), input = which === 'origin' ? originInput : destInput;
+    if (!pick) return;
+    var here = szIsHere(pick.label);
+    input.value = here ? szHereLabel() : (pick.label || coordLabel(pick.lat, pick.lon));
+    input._szHere = here;
+    input._szTyped = false;
+    if (which === 'origin' && document.activeElement !== input) window.__streetzim_originBeingEdited = false;
+  }
+  // A field is left (or the panel, for navigation): it says what its end is,
+  // so that the boxes, the route and its Start agree. Only without an end set
+  // does what was typed stay there.
+  function leaveField(which) {
+    var input = which === 'origin' ? originInput : destInput, pick = pickOf(which);
+    if (!input.value.trim()) input._szTyped = false;
+    if (!pick) return;
+    showEnd(which);
+    // Its snap for another travel mode was stopped by typing.
+    if (which === 'origin') {
+      if (originNode === -1 && !originSnapping) snapOrigin(pick.lat, pick.lon, pick.label);
+    } else if (destNode === -1 && !destSnapping) snapDest(pick.lat, pick.lon, pick.label);
+  }
+
+  // Give up the snap under way for an end (its field is open): it is what it
+  // was before that pick, or, when only snapped again, still that pick.
+  function stopSnap(which) {
+    if (which === 'origin') {
+      originSnapSeq++;
+      if (!originSnapping) return;
+      originSnapping = false;
+      originPick = pickOf('origin');
+    } else {
+      destSnapSeq++;
+      if (!destSnapping) return;
+      destSnapping = false;
+      destPick = pickOf('dest');
+    }
+    navPlanSeq++;
+    if (originSnapping || destSnapping || routeComputing) return;
+    setRoutingStatus('');
+    routeSettled('superseded');
+  }
+
+  // An end is no longer set, and its field no longer names a place (what is
+  // being typed there stays).
+  function unsetEnd(which) {
+    var input = which === 'origin' ? originInput : destInput;
+    if (which === 'origin') {
+      originSnapping = false;
+      originNode = -1; originCoordE7 = originSnap = originPick = null; originMoved = false;
+      if (originMarker) { originMarker.remove(); originMarker = null; }
+    } else {
+      destSnapping = false;
+      destNode = -1; destCoordE7 = destSnap = destPick = null; destMoved = false;
+      if (destMarker) { destMarker.remove(); destMarker = null; }
+    }
+    if (!input._szTyped) { input.value = ''; input._szHere = false; }
+  }
+
+  // Stop the route being computed, if any; nothing takes its place yet.
+  function stopRoute() {
+    routeSeq++;
+    routeComputing = routeInterrupted = false;
+    if (typeof cancelInFlightRoute === 'function') cancelInFlightRoute();
+    stopRouteProgressIndicator();
+  }
+
+  // The status line when nothing writes it: what is under way, what the drawn
+  // route has to say, why there is none, or the end still missing.
+  function askForEnd() {
+    if (routeComputing) return;
+    if (originSnapping || destSnapping) {
+      setRoutingStatus(graph ? snappingText() : szT('routing.loading_data', 'Loading routing data…'), 'loading');
+    } else if (routeIsCurrent()) {
+      setRoutingStatus(lastRoute.note || '', 'done');
+    } else if (endProblem) {
+      setRoutingStatus(endProblem.text, endProblem.state);
+    } else if (originNode === -1 && destNode === -1) {
+      return;
+    } else if (originNode === -1 && originLookup && originLookup === originChoice) {
+      setRoutingStatus(szT('drive.getting_location', 'Getting location…'), 'loading');
+    } else if (originNode === -1) {
+      setRoutingStatus(szT('routing.enter_origin', 'Enter start location'), 'prompt');
+    } else if (destNode === -1) {
+      setRoutingStatus(szT('routing.enter_dest', 'Enter destination'), 'prompt');
+    }
+  }
+
+  // The device's position came while the start field is open: it waits there,
+  // and is the start when the field is left with nothing typed in it.
+  function holdFix(lat, lon) { heldFix = { lat: lat, lon: lon, choice: originChoice }; }
+
+  // The end could not be snapped. It is unset, with the route drawn before:
+  // its old node and "Start" belong to the point picked before this one.
+  // While navigating (Re-route) all of that stays, to follow on.
+  function snapFailed(which) {
+    var why = szT('routing.no_nearby_road', 'Could not find a nearby road');
+    if (driveMode.active) {
+      if (which === 'origin') { originSnapping = false; originPick = pickOf('origin'); }
+      else { destSnapping = false; destPick = pickOf('dest'); }
+    } else {
+      stopRoute();
+      unsetEnd(which);
+    }
+    endWithoutRoute('failed', why, which);
+  }
+
   async function setOriginFromLatLon(lat, lon, label) {
-    // Race guard: a "Directions to here" click on a place-detail
-    // popup fires getCurrentPosition, then on resolve calls back into
-    // this with label=SZ_HERE (500). If the user has clicked
-    // into the origin field and started typing in the meantime, we'd
-    // clobber their input AND auto-fire a route from current location
-    // before they even finished picking their actual origin. Skip
-    // GPS auto-fills (the only callers that pass SZ_HERE)
-    // when the input is being edited.
-    var here = szIsHere(label);
-    if (here && window.__streetzim_originBeingEdited) {
+    // Race guard: a location lookup (or a host's) can answer after the user
+    // has clicked into the origin field and started typing. Taking it then
+    // would clobber their input AND auto-fire a route from the current
+    // location before they even finished picking their actual origin. GPS
+    // auto-fills (the only callers that pass SZ_HERE) wait while the input is
+    // open, and are dropped once something is typed there; the ones the user
+    // asks for by a button clear the flag.
+    if (szIsHere(label) && window.__streetzim_originBeingEdited) {
+      if (!originInput._szTyped) holdFix(lat, lon);
       return;
     }
+    clearProblem('origin');
+    originChoice++;
+    originInput._szTyped = false;
+    dismissOriginSuggestions();
+    return snapOrigin(lat, lon, label);
+  }
+
+  async function snapOrigin(lat, lon, label) {
+    var here = szIsHere(label);
     var snapSeq = ++originSnapSeq;
-    if (queueGraphPick('origin', lat, lon, label, snapSeq)) return;
-    originPick = { lat: lat, lon: lon };
+    var pick = originPick = { lat: lat, lon: lon, label: label };
+    originSnapping = true;
     navPlanSeq++;
+    if (queueGraphPick('origin', lat, lon, label, snapSeq)) return;
     setRoutingStatus(snappingText(), 'loading');
     var snapped;
     try {
       snapped = await nearestNode(lat, lon, 'origin');
     } catch (err) {
-      if (snapSeq === originSnapSeq) setRoutingStatus(szT('routing.no_nearby_road', 'Could not find a nearby road'), 'failed');
       console.error('[streetzim] origin snap failed:', err);
+      if (snapSeq === originSnapSeq) snapFailed('origin');
       return;
     }
     if (snapSeq !== originSnapSeq) return;
+    if (here && window.__streetzim_originBeingEdited) {
+      // The field was opened meanwhile: as in setOriginFromLatLon. Not over
+      // a newer position, when this is the old one for another travel mode.
+      stopSnap('origin');
+      if (!heldFix || heldFix.choice !== originChoice) holdFix(lat, lon);
+      return;
+    }
+    originSnapping = false;
     originNode = snapped.node;
     originMoved = false;
     var oLat = snapped.lat;
     var oLon = snapped.lon;
     originCoordE7 = [Math.round(oLat * 1e7), Math.round(oLon * 1e7)];
-    originSnap = { node: originNode, coordE7: originCoordE7 };
-    originInput.value = here ? szHereLabel() : (label || coordLabel(oLat, oLon));
-    originInput._szHere = here;  // read by autoSelectOnFocus
-    // Origin is now committed (typeahead pick, map click, GPS button,
-    // or queued-pick replay). Clear the editing flag so future GPS
-    // auto-fills aren't blocked indefinitely.
-    window.__streetzim_originBeingEdited = false;
+    if (!here) pick.label = label || coordLabel(oLat, oLon);
+    originSnap = { node: originNode, coordE7: originCoordE7, pick: pick };
+    if (!originInput._szTyped) showEnd('origin');   // else typed in since this choice
     if (originMarker) originMarker.remove();
     originMarker = new maplibregl.Marker({ element: makeMarkerEl('routing-marker-origin'), anchor: 'center' })
       .setLngLat([oLon, oLat]).addTo(map);
@@ -130,32 +276,43 @@
       unmoveDest();
       computeAndDrawRoute();
     } else {
-      setRoutingStatus(szT('routing.enter_dest', 'Enter destination'), 'prompt');
+      askForEnd();
+      if (!destSnapping) routeSettled('cancelled');
     }
   }
 
   async function setDestFromLatLon(lat, lon, label) {
+    clearProblem('dest');
+    destInput._szTyped = false;
+    dismissDestSuggestions();
+    return snapDest(lat, lon, label);
+  }
+
+  async function snapDest(lat, lon, label) {
     var snapSeq = ++destSnapSeq;
-    if (queueGraphPick('dest', lat, lon, label, snapSeq)) return;
-    destPick = { lat: lat, lon: lon };
+    var pick = destPick = { lat: lat, lon: lon, label: label };
+    destSnapping = true;
     navPlanSeq++;
+    if (queueGraphPick('dest', lat, lon, label, snapSeq)) return;
     setRoutingStatus(snappingText(), 'loading');
     var snapped;
     try {
       snapped = await nearestNode(lat, lon, 'dest');
     } catch (err) {
-      if (snapSeq === destSnapSeq) setRoutingStatus(szT('routing.no_nearby_road', 'Could not find a nearby road'), 'failed');
       console.error('[streetzim] destination snap failed:', err);
+      if (snapSeq === destSnapSeq) snapFailed('dest');
       return;
     }
     if (snapSeq !== destSnapSeq) return;
+    destSnapping = false;
     destNode = snapped.node;
     destMoved = false;
     var dLat = snapped.lat;
     var dLon = snapped.lon;
     destCoordE7 = [Math.round(dLat * 1e7), Math.round(dLon * 1e7)];
-    destSnap = { node: destNode, coordE7: destCoordE7 };
-    destInput.value = label || coordLabel(dLat, dLon);
+    pick.label = label || coordLabel(dLat, dLon);
+    destSnap = { node: destNode, coordE7: destCoordE7, pick: pick };
+    if (!destInput._szTyped) showEnd('dest');
     if (destMarker) destMarker.remove();
     destMarker = new maplibregl.Marker({ element: makeMarkerEl('routing-marker-dest'), anchor: 'center' })
       .setLngLat([dLon, dLat]).addTo(map);
@@ -163,13 +320,66 @@
       unmoveOrigin();
       computeAndDrawRoute();
     } else {
-      setRoutingStatus(szT('routing.enter_origin', 'Enter start location'), 'prompt');
+      askForEnd();
+      if (!originSnapping) routeSettled('cancelled');
     }
   }
 
   // Track the latest route-compute call so earlier (slower) calls can't
   // overwrite results from a newer destination change.
   var routeSeq = 0;
+  // A route is being computed; and one was stopped by opening a field, to be
+  // computed again when the field is left without a new pick.
+  var routeComputing = false;
+  var routeInterrupted = false;
+
+  // One caller waiting for the route it asked for (Re-route, enterDriveMode,
+  // switchDriveMode): told once, 'done', 'no-route', 'failed', 'cancelled'
+  // (nothing is being planned any more) or 'superseded', with the status
+  // text of the second and third.
+  var onRouteSettled = null;
+  function whenRouteSettled(fn) {
+    routeSettled('superseded');
+    onRouteSettled = fn;
+  }
+  function routeSettled(outcome, text) {
+    var fn = onRouteSettled;
+    onRouteSettled = null;
+    // Its failure is not the route's: the caller here goes on.
+    try { if (fn) fn(outcome, text); } catch (e) { console.error('[streetzim]', e); }
+  }
+
+  // Whether the drawn route is the one between the ends now set, so that
+  // "Start" leads where the boxes say. Not while a newer pick is snapped or
+  // routed, nor after a route that was stopped.
+  function routeIsCurrent() {
+    return !!lastRoute && !routeComputing && !originSnapping && !destSnapping
+      && lastRoute.startNode === originNode && lastRoute.endNode === destNode;
+  }
+
+  // Take the drawn route, its summary and its "Start" away.
+  function dropRoute() {
+    lastRoute = null;
+    resultEl.style.display = 'none';
+    setExpandHint();
+    goRow.classList.remove('visible');
+    panel.classList.remove('has-route');
+    removeRouteLine();
+  }
+
+  // The ends set have no route. The one drawn before goes: its Start led to
+  // the destination before this one. While navigating (Re-route) it stays:
+  // it is all there is to follow.
+  // `end`: the one at fault, if it is one.
+  function endWithoutRoute(state, text, end) {
+    routeComputing = false;
+    placeEndMarkers();
+    if (!driveMode.active) dropRoute();
+    endProblem = { state: state, text: text, end: end };
+    setRoutingStatus(text, state);
+    clearBtn.style.display = 'block';
+    routeSettled(state, text);
+  }
 
   function removeRouteLine() {
     if (!routeDrawn) return;
@@ -210,6 +420,7 @@
     if (routingModes.indexOf(m) < 0 || m === travelMode) return false;
     travelMode = m;
     navPlanSeq++;
+    endProblem = null;                  // the other mode may well have a road there
     if (remember !== false) {
       try { localStorage.setItem('streetzim.travelMode', m); } catch (e) {}
     }
@@ -217,23 +428,15 @@
     if (driveMode.active) driveMode.exit();
     resetGoButtons();
     var o = originPick, d = destPick;
-    var oLabel = originInput._szHere && originInput.value === szHereLabel() ? SZ_HERE : originInput.value;
-    var dLabel = destInput.value;
     if (o) originNode = -1;
     if (d) destNode = -1;
     if (o || d) {
-      routeSeq++;                       // drop a route still computing
-      if (typeof cancelInFlightRoute === 'function') cancelInFlightRoute();
-      stopRouteProgressIndicator();
-      resultEl.style.display = 'none';
-      setExpandHint();
-      goRow.classList.remove('visible');
-      panel.classList.remove('has-route');
-      lastRoute = null;
-      removeRouteLine();
+      stopRoute();
+      dropRoute();
     }
-    if (o) setOriginFromLatLon(o.lat, o.lon, oLabel);
-    if (d) setDestFromLatLon(d.lat, d.lon, dLabel);
+    // By the label each was picked with: its field may hold other typing.
+    if (o) snapOrigin(o.lat, o.lon, o.label);
+    if (d) snapDest(d.lat, d.lon, d.label);
     return true;
   }
   Object.keys(travelBtns).forEach(function(m) {
@@ -280,44 +483,38 @@
   function computeAndDrawRoute() {
     resultEl.style.display = 'none';
     var seq = ++routeSeq;
+    routeComputing = true;
+    routeInterrupted = false;
+    endProblem = null;
     var routeTravel = travelMode;
-    var picks = { origin: originPick, dest: destPick };
-    // Compute crow-fly distance to feed the ETA heuristic, then start
-    // the spinner-and-elapsed-time indicator immediately. Ticks every
-    // 100 ms whether or not the A* loop has yielded — closes the
-    // "is it stuck?" gap that drove the user to give up on long
-    // routes.
-    var crowKm = 0;
-    if (graph && originNode >= 0 && destNode >= 0) {
-      var oLatE7 = originCoordE7[0];
-      var oLonE7 = originCoordE7[1];
-      var dLatE7 = destCoordE7[0];
-      var dLonE7 = destCoordE7[1];
-      crowKm = haversine(oLatE7 / 1e7, oLonE7 / 1e7,
-                         dLatE7 / 1e7, dLonE7 / 1e7) / 1000;
-    }
+    // Of the nodes routed between: a newer pick may be snapping.
+    var picks = { origin: originSnap && originSnap.pick, dest: destSnap && destSnap.pick };
+    // Start the progress indicator immediately. It moves whether or not the
+    // A* loop has yielded — closes the "is it stuck?" gap that drove the
+    // user to give up on long routes.
     __routeDebugLabel = 'Calculating route';
     __routeDebugPops = 0;
-    startRouteProgressIndicator(crowKm);
-    setTimeout(async function() {
+    startRouteProgressIndicator();
+    setTimeout(function() {
       // A stale callback (newer route already kicked off via a second
       // setOrigin/setDest in the same tick) must NOT call
       // stopRouteProgressIndicator — that would clear the spinner the
       // newer call just installed. Only the live callback owns the
       // indicator. Same logic everywhere else seq is rechecked below.
       if (seq !== routeSeq) return;
-      var result;
-      try {
-        result = await findRoute(originNode, destNode, routeTravel, picks);
-      } catch (err) {
+      planRoute().catch(function(err) {
+        // No engine could plan it, or it could not be drawn.
         console.error('[streetzim] findRoute failed:', err);
-        if (seq === routeSeq) {
-          stopRouteProgressIndicator();
-          placeEndMarkers();
-          setRoutingStatus(szT('routing.failed', 'Routing failed'), 'failed');
-        }
-        return;
-      }
+        if (seq !== routeSeq) return;
+        stopRouteProgressIndicator();
+        endWithoutRoute('failed', szT('routing.failed', 'Routing failed'));
+      });
+    }, 10);
+
+    async function planRoute() {
+      var point = function(p) { return p && { lat: p.lat, lon: p.lon }; };
+      var result = await findRoute(originNode, destNode, routeTravel,
+                                   { origin: point(picks.origin), dest: point(picks.dest) });
       if (seq !== routeSeq) return;  // newer route owns the spinner now
       stopRouteProgressIndicator();
       if (result && result._cancelled) {
@@ -325,7 +522,9 @@
         // leave the map as it was. Used to fall into the "No route
         // found" branch and erase the drawn route. The markers still go
         // where the ends now are (an end put back on its own snap).
+        routeComputing = false;
         placeEndMarkers();
+        routeSettled('cancelled');
         return;
       }
       if (result) {
@@ -376,6 +575,9 @@
         resetGoButtons();
         lastRoute = augmentRouteForDriving(result);
         lastRoute.travel = routeTravel;
+        lastRoute.startNode = originNode;     // see routeIsCurrent
+        lastRoute.endNode = destNode;
+        routeComputing = false;
         // Expose for the smoke harness: the user's standing rule is
         // "highway-only for the sketch is fine but it still needs to
         // get me from where I start to where I am going." Smoke
@@ -386,10 +588,11 @@
         // Say so when an end is far from its pick (the note gives the
         // distance) or the router had to move it (it was on a road cut off
         // from the rest, e.g. by the map's edge).
-        setRoutingStatus(routeEndsNote(ends, false) || (originMoved && destMoved
+        lastRoute.note = routeEndsNote(ends, false) || (originMoved && destMoved
           ? szT('routing.both_moved', 'Start and destination moved to the nearest reachable roads')
           : destMoved ? szT('routing.dest_moved', 'Destination moved to the nearest reachable road')
-          : originMoved ? szT('routing.origin_moved', 'Start moved to the nearest reachable road') : ''), 'done');
+          : originMoved ? szT('routing.origin_moved', 'Start moved to the nearest reachable road') : '');
+        setRoutingStatus(lastRoute.note, 'done');
         // In drive mode, the next GPS fix re-centers at the user's
         // location; fitBounds would yank the camera out to the whole
         // route and blow up the follow-cam.
@@ -408,16 +611,13 @@
         // it shows again (the routing card's resume, 500).
         if (szCardHidden('routing')) foldWhenShown = true;
         else foldIfTall();
+        routeSettled('done');
       } else {
-        placeEndMarkers();
-        removeRouteLine();
-        setExpandHint();
-        setRoutingStatus(routeTravel === 'walk' ? szT('routing.no_walking_route', 'No walking route found')
-                         : routeTravel === 'bike' ? szT('routing.no_cycling_route', 'No cycling route found')
-                         : szT('routing.no_route', 'No route found'), 'no-route');
-        clearBtn.style.display = 'block';
+        endWithoutRoute('no-route', routeTravel === 'walk' ? szT('routing.no_walking_route', 'No walking route found')
+                        : routeTravel === 'bike' ? szT('routing.no_cycling_route', 'No cycling route found')
+                        : szT('routing.no_route', 'No route found'));
       }
-    }, 10);
+    }
   }
 
   // Typeahead: wire each input to map._queryPlaces and render a dropdown.
@@ -428,8 +628,9 @@
     var activeIdx = -1;
     var lastMatches = [];
     // A lookup for the field's text that outlives a blur (iOS Done while a
-    // 20-40 s chunk loads): its answer waits here, shown on refocus if the
-    // text is unchanged. An edit, Escape, a pick or Clear drop it.
+    // 20-40 s chunk loads): its answer waits here, shown on refocus with the
+    // text it is for (leaveField may have put the end's label over that).
+    // An edit, Escape, a pick or Clear drop it.
     var parked = null;  // { q, matches } (matches null while it runs)
 
     function dismiss() {
@@ -438,7 +639,21 @@
       activeIdx = -1;
       lastMatches = [];
       parked = null;
-      resultsEl.style.display = 'none';
+      showList(false);
+    }
+
+    // A combobox and its list, as the map's search box is (300). Set here:
+    // the markup has only the two inputs and the two lists.
+    inputEl.setAttribute('role', 'combobox');
+    inputEl.setAttribute('aria-autocomplete', 'list');
+    inputEl.setAttribute('aria-controls', resultsEl.id);
+    inputEl.setAttribute('aria-expanded', 'false');
+    resultsEl.setAttribute('role', 'listbox');
+    resultsEl.setAttribute('aria-label', szT('find.results', 'Results'));
+    function showList(on) {
+      resultsEl.style.display = on ? 'block' : 'none';
+      inputEl.setAttribute('aria-expanded', on ? 'true' : 'false');
+      inputEl.removeAttribute('aria-activedescendant');
     }
 
     function fieldQuery() {
@@ -466,11 +681,20 @@
       while (resultsEl.firstChild) resultsEl.removeChild(resultsEl.firstChild);
       lastMatches = matches;
       activeIdx = -1;
-      if (!matches.length) { resultsEl.style.display = 'none'; return; }
+      if (!matches.length) {
+        // Said, not left to a list that never opens. `failed`: part of the
+        // index did not arrive, so this is not the map's answer.
+        renderNote(matches.failed ? szT('search.unavailable', 'Search unavailable')
+                                  : szT('search.no_results', 'No results found'));
+        return;
+      }
       for (var i = 0; i < matches.length; i++) {
         (function(m) {
           var row = document.createElement('div');
           row.className = 'routing-result-row';
+          row.id = resultsEl.id + '-' + i;
+          row.setAttribute('role', 'option');
+          row.setAttribute('aria-selected', 'false');
 
           var textCol = document.createElement('div');
           textCol.className = 'routing-result-text';
@@ -522,7 +746,7 @@
           resultsEl.appendChild(row);
         })(matches[i]);
       }
-      resultsEl.style.display = 'block';
+      showList(true);
     }
 
     // Large chunks (e.g. `sh.json` at 15 MB on Japan) take 20-40s to
@@ -530,15 +754,19 @@
     // feels hung — show a spinner row so the user knows the fetch is
     // in flight. Tracked with a sequence id so a stale response from
     // an earlier keystroke doesn't overwrite the dropdown.
-    function renderLoading() {
+    function renderLoading() { renderNote(szT('search.searching', 'Searching…')); }
+    // A row that says something and cannot be picked.
+    function renderNote(text) {
       while (resultsEl.firstChild) resultsEl.removeChild(resultsEl.firstChild);
       var row = document.createElement('div');
       row.className = 'routing-result-row routing-result-loading';
       row.style.pointerEvents = 'none';
       row.style.opacity = '0.7';
-      row.textContent = szT('search.searching', 'Searching…');
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-disabled', 'true');
+      row.textContent = text;
       resultsEl.appendChild(row);
-      resultsEl.style.display = 'block';
+      showList(true);
     }
     inputEl.addEventListener('input', function() {
       dismiss();
@@ -553,14 +781,21 @@
           if (mySeq !== seq) return;
           if (focused()) { parked = null; renderDropdown(matches); }
           else parked = { q: q, matches: matches };
-        }, function() {
-          if (mySeq === seq) dismiss();
+        }, function(err) {
+          console.warn('[streetzim] routing search failed:', err);
+          if (mySeq !== seq) return;
+          dismiss();
+          if (focused()) renderNote(szT('search.unavailable', 'Search unavailable'));
         });
       }, 150);
     });
 
     inputEl.addEventListener('focus', function() {
-      if (!parked || parked.q !== fieldQuery()) return;
+      if (!parked) return;
+      if (parked.q !== fieldQuery()) {
+        inputEl.value = parked.q;
+        inputEl._szTyped = true;
+      }
       if (parked.matches) { var m = parked.matches; parked = null; renderDropdown(m); }
       else renderLoading();
     });
@@ -589,15 +824,19 @@
     function updateActive(rows) {
       for (var i = 0; i < rows.length; i++) {
         rows[i].classList.toggle('active', i === activeIdx);
+        rows[i].setAttribute('aria-selected', i === activeIdx ? 'true' : 'false');
       }
-      if (activeIdx >= 0) rows[activeIdx].scrollIntoView({ block: 'nearest' });
+      if (activeIdx >= 0) {
+        inputEl.setAttribute('aria-activedescendant', rows[activeIdx].id);
+        rows[activeIdx].scrollIntoView({ block: 'nearest' });
+      }
     }
 
     // Hide on blur, but let a running lookup finish for the next focus.
     inputEl.addEventListener('blur', function() {
       if (!parked) { dismiss(); return; }
       activeIdx = -1;
-      resultsEl.style.display = 'none';
+      showList(false);
     });
     return dismiss;
   }
@@ -620,10 +859,11 @@
     // don't re-select on every click.
     input.addEventListener('focus', function() {
       setTimeout(function() {
+        if (document.activeElement !== input) return;    // left already
         if (input._szHere && input.value === szHereLabel()) {
           input._szHere = false;
           input.value = '';
-        } else if (document.activeElement === input) {
+        } else {
           try { input.select(); } catch (e) {}
         }
       }, 0);
@@ -632,41 +872,136 @@
   autoSelectOnFocus(originInput);
   autoSelectOnFocus(destInput);
 
-  // Race guard: when "Directions to here" is clicked, the popup
-  // handlers fire `getCurrentPosition` and on resolve overwrite the
-  // origin input with the cached current location. If the user
-  // started typing a custom origin in the meantime, the GPS resolve
-  // would clobber what they typed (and the auto-fired route would
-  // be from current location instead of their pick). Track active
-  // editing so the GPS callbacks can skip auto-fill.
+  // Race guard: the start may be on its way from the device ("Directions to
+  // here"). If the user opens the field to choose their own, the fix would
+  // clobber what they type (and the auto-fired route would be from the
+  // current location instead of their pick). The flag is up while the field
+  // is open, and after it while it holds typing that was not picked.
   function markOriginEditing() {
     window.__streetzim_originBeingEdited = true;
   }
   originInput.addEventListener('focus', markOriginEditing);
-  originInput.addEventListener('input', markOriginEditing);
+  // Typing is a newer choice than a pick still being snapped: that must not
+  // land over it. Nor go on to a route, had it landed since the field was
+  // opened.
+  originInput.addEventListener('input', function() {
+    markOriginEditing();
+    originInput._szTyped = true;
+    originChoice++;
+    stopSnap('origin');
+    if (routeComputing) cancelOnFieldFocus();
+  });
+  destInput.addEventListener('input', function() {
+    destInput._szTyped = true;
+    stopSnap('dest');
+    if (routeComputing) cancelOnFieldFocus();
+  });
+  // Blur also fires when the window loses the focus (another app, another
+  // tab); the cursor is then still in the field, which is not left.
+  destInput.addEventListener('blur', function() {
+    if (document.activeElement !== destInput) leaveField('dest');
+  });
+  originInput.addEventListener('blur', function() {
+    if (document.activeElement === originInput) return;
+    var fix = heldFix;
+    heldFix = null;
+    if (fix && fix.choice === originChoice) snapOrigin(fix.lat, fix.lon, SZ_HERE);
+    leaveField('origin');
+    if (!originInput._szTyped) window.__streetzim_originBeingEdited = false;
+  });
   // When the user clicks into either input, cancel any route still
-  // computing in the worker. They're clearly about to change one of
+  // computing. They're clearly about to change one of
   // the endpoints, so the in-flight result is moot. Fixes the
   // "Directions to here auto-fires a route from current location
   // and grinds while I try to type San Diego" complaint.
   function cancelOnFieldFocus() {
-    if (typeof window.__streetzim_cancelInFlightRoute === 'function') {
-      window.__streetzim_cancelInFlightRoute();
+    cancelInFlightRoute();
+    if (routeComputing) {
+      routeSeq++;
+      routeComputing = false;
+      routeInterrupted = true;
+      placeEndMarkers();
+      routeSettled('cancelled');
     }
-    if (typeof statusEl !== 'undefined' && statusEl) {
-      setRoutingStatus('');
-    }
+    setRoutingStatus('');
     stopRouteProgressIndicator();
   }
-  originInput.addEventListener('focus', cancelOnFieldFocus);
-  destInput.addEventListener('focus', cancelOnFieldFocus);
-  // Cleared by any code path that successfully sets origin (GPS
-  // button, typeahead pick, map click). setOriginFromLatLon below
-  // is the funnel — clear there.
-  // Hook all "Directions to here" callers via this small bridge.
-  window.__streetzimGpsAutofillOk = function() {
-    return !window.__streetzim_originBeingEdited;
-  };
+  // They left without a new pick after all: compute it now, or the panel
+  // stays with two ends, no route and no word of it. Else the status line,
+  // cleared when the field was opened, says again where things are. A tick
+  // later, when the cursor may be in the other field.
+  function resumeOnFieldBlur() {
+    setTimeout(function() {
+      if (document.activeElement === originInput || document.activeElement === destInput) return;
+      if (originNode !== -1 && destNode !== -1 && !originSnapping && !destSnapping && !routeComputing
+          && (routeInterrupted || (!routeIsCurrent() && !endProblem))) computeAndDrawRoute();
+      else if (!statusEl.textContent) askForEnd();
+    }, 0);
+  }
+  [originInput, destInput].forEach(function(input) {
+    input.addEventListener('focus', cancelOnFieldFocus);
+    input.addEventListener('blur', resumeOnFieldBlur);
+  });
+
+  // The start from the device: a fix of the last ten minutes, else a lookup.
+  // Its answer comes seconds later, and is dropped once another start was
+  // chosen or the panel was closed. Asked for by a tap, so it also replaces
+  // typing left in the field before it.
+  function originFromDevice(precise) {
+    if (originInput._szTyped) originInput.value = '';
+    leaveField('origin');
+    window.__streetzim_originBeingEdited = false;
+    clearProblem('origin');
+    var cached = window.__streetzimLastLoc;
+    if (cached && (Date.now() - cached.ts) < 10 * 60 * 1000) {
+      setOriginFromLatLon(cached.lat, cached.lon, SZ_HERE);
+      return;
+    }
+    if (!navigator.geolocation) {
+      noDevicePosition(szT('routing.no_geolocation', 'Geolocation not available'));
+      return;
+    }
+    var choice = originLookup = ++originChoice;
+    setRoutingStatus(szT('drive.getting_location', 'Getting location…'), 'loading');
+    navigator.geolocation.getCurrentPosition(
+      function(pos) {
+        var lat = pos.coords.latitude;
+        var lon = pos.coords.longitude;
+        window.__streetzimLastLoc = { lat: lat, lon: lon, ts: Date.now() };
+        if (choice !== originChoice || !active) return;
+        originLookup = 0;
+        setOriginFromLatLon(lat, lon, SZ_HERE);
+      },
+      function() {
+        if (choice !== originChoice || !active) return;
+        noDevicePosition(szT('routing.location_denied', 'Location denied or unavailable'));
+      },
+      precise ? { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+              : { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+    );
+  }
+
+  // The device gives no position. Without a start that is why there is no
+  // route. With one it is a remark: what is planned from there goes on, and
+  // the reason why nothing is stands.
+  function noDevicePosition(why) {
+    originLookup = 0;
+    if (!pickOf('origin')) endProblem = { state: 'failed', text: why, end: 'origin' };
+    else if (endProblem || originSnapping || destSnapping || routeComputing) { askForEnd(); return; }
+    setRoutingStatus(why, routeIsCurrent() ? 'done' : 'failed');
+  }
+
+  // "Directions to here", for every popup, sheet and card that has it
+  // (streetzimRouting.directionsTo): the panel, the destination, and the
+  // start from the device.
+  function directionsTo(lat, lon, name) {
+    if (!active) activate();
+    else szCardOpen('routing');
+    // The worker fetches the destination's cell while the start is looked up.
+    prewarmRoutingCells([{ lat: lat, lon: lon }]);
+    setDestFromLatLon(lat, lon, name);
+    originFromDevice(false);
+  }
 
   // Current location button (origin only). Uses the standard Geolocation API.
   // Falls back gracefully if not available or permission denied.
@@ -675,29 +1010,8 @@
   // what they were looking at. If a destination is also set,
   // computeAndDrawRoute will fitBounds the route once both ends are pinned.
   gpsBtn.addEventListener('click', function() {
-    var cached = window.__streetzimLastLoc;
-    var fresh = cached && (Date.now() - cached.ts) < 10 * 60 * 1000;
-    if (fresh) {
-      setOriginFromLatLon(cached.lat, cached.lon, SZ_HERE);
-      return;
-    }
-    if (!navigator.geolocation) {
-      setRoutingStatus(szT('routing.no_geolocation', 'Geolocation not available'), 'failed');
-      return;
-    }
-    setRoutingStatus(szT('drive.getting_location', 'Getting location…'), 'loading');
-    navigator.geolocation.getCurrentPosition(
-      function(pos) {
-        var lat = pos.coords.latitude;
-        var lon = pos.coords.longitude;
-        window.__streetzimLastLoc = { lat: lat, lon: lon, ts: Date.now() };
-        setOriginFromLatLon(lat, lon, SZ_HERE);
-      },
-      function(err) {
-        setRoutingStatus(szT('routing.location_denied', 'Location denied or unavailable'), 'failed');
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
-    );
+    originInput.blur();                 // iOS leaves the cursor there: the next map tap is the destination
+    originFromDevice(true);
   });
 
   // Map click — fallback picker. Fills origin if empty, else updates
@@ -705,13 +1019,25 @@
   // without wiping the route). Clear button resets both. Disabled while
   // drive mode is active — a stray tap on the map while navigating
   // would otherwise silently reroute to wherever the finger landed.
+  // A tap made from the start field is for the start, whatever that is now:
+  // whether the cursor is there is looked up as the tap begins, since the
+  // field has lost it by the click.
+  var tapForStart = false;
+  ['touchstart', 'mousedown'].forEach(function(type) {
+    document.addEventListener(type, function() {
+      tapForStart = document.activeElement === originInput;
+    }, { capture: true, passive: true });
+  });
   map.on('click', function(e) {
     if (!active || !graph || szCardHidden('routing')) return;
     if (driveMode && driveMode.active) return;
     var lat = e.lngLat.lat;
     var lon = e.lngLat.lng;
-    if (originNode === -1) {
+    // A start being snapped is a start: the second of two quick taps is the
+    // destination.
+    if (tapForStart || (originNode === -1 && !originSnapping)) {
       setOriginFromLatLon(lat, lon);
+      originInput.blur();        // a phone may leave the cursor there
     } else {
       setDestFromLatLon(lat, lon);
     }

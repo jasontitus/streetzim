@@ -35,7 +35,7 @@ function slice(src, from, to) {
 }
 
 function selectResultSource(src) {
-  return 'var debounceTimer, searchSeq = 0, activeIdx = -1;\n' +
+  return 'var debounceTimer, searchSeq = 0, activeIdx = -1; function _cancelChipLoad() {}\n' +
     slice(src, '  function dismissSearchResults()', '  function doSearch(') +
     slice(src, '  function selectResult(el) {', '\n  // Input handler with debounce');
 }
@@ -201,7 +201,7 @@ ok('selectResult measures the chrome with the results list closed, and the camer
   const SEARCH = fs.readFileSync(`${REPO}/resources/viewer/src/index/300-search.js`, 'utf8');
   const body = selectResultSource(SEARCH);
   const resultsEl = { style: { display: 'block' } };
-  const input = { blurred: false, blur() { this.blurred = true; } };
+  const input = { blurred: false, blur() { this.blurred = true; }, removeAttribute() {} };
   // The list lives inside #search-container: open, the box ends at its
   // bottom (415 px); closed, at the chips' (110 px).
   const doc = { getElementById: (id) => (id === 'search-container'
@@ -478,7 +478,7 @@ ok('a pick on a merged map pins the name the row showed', () => {
     '_szAdminCamera', 'SZ_ADMIN_ZOOM', '_szFitAdminBox', '_szFlyToClear', 'placeSearchPin',
     '_szShownNames', 'SZ_LANG2', '_szRecentAdd', '_szStorage', '_szRecentStoreKey',
     body + '\nreturn selectResult;')(
-    [{ item: rec }], { style: {} }, { blur() {} }, fakeMap(390, 844), doc, V._szAdminCamera,
+    [{ item: rec }], { style: {} }, { blur() {}, removeAttribute() {} }, fakeMap(390, 844), doc, V._szAdminCamera,
     V.SZ_ADMIN_ZOOM, () => {}, () => {}, (m, lat, lon, name) => pinned.push(name), V._szShownNames, lang,
     () => {}, () => null, '');
   const attrs = { 'data-idx': '0', 'data-lat': '46.2', 'data-lon': '6.15', 'data-type': 'place',
@@ -505,6 +505,216 @@ ok('a name keeps every language that spells it so', () => {
   for (const l of ['es', 'it', 'rm']) assert.strictEqual(top([LUCERNE, LUCERNA], 'Lucerna', [l]), 'Lucerne', l);
   assert.strictEqual(top([LUCERNE, LUCERNA], 'Lucerna', ['en']), 'Lucerna');
   assert.deepStrictEqual(V._szLnNames(LUCERNE), ['Lucerna']);
+});
+
+// ---- the whole of places.html's own script on stubbed browser globals:
+// its elements, the ZIM's files (`files`, any of them down), localStorage
+// and the Geolocation API.
+const PAGE_SRC = PLACES.slice(PLACES.indexOf('"use strict";\n// All data fetches'),
+  PLACES.indexOf('</script>', PLACES.indexOf('"use strict";\n// All data fetches')));
+async function okPage(name, fn) {
+  try { await fn(); console.log('ok   ', name); pass++; }
+  catch (e) { console.error('FAIL ', name, '\n      ', e.stack || e.message); process.exitCode = 1; }
+}
+const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const REC = (n, s = 'bar') => ({ n, t: 'poi', s, a: 1, o: 1 });
+const FILES = {
+  '/search-data/manifest.json': { chunks: { ch: 1 } }, '/search-data/ch.json': [REC('Chicago Deli'), REC('Chicago Bar')],
+  '/category-index/manifest.json': { chips: { bars: {}, food: {}, shops: { sub_chunks: ['0', '1'] } }, categories: { poi: 1 } },
+  '/category-index/chip-bars.json': [REC('Joe')], '/category-index/chip-food.json': [REC('Diner', 'restaurant')],
+  '/category-index/chip-shops-0.json': [REC('Shop', 'shop')], '/category-index/chip-shops-1.json': [REC('Store', 'shop')],
+};
+async function findPage({ hash = '', files = FILES } = {}) {
+  const els = {}, all = [], store = {}, gets = [], down = new Set(), n = {};
+  const mk = (id) => {
+    const L = {}, attrs = {};
+    const e = { id, style: {}, dataset: {}, attrs, value: '', textContent: '', children: [], hidden: true, seen: 0,
+      classList: { toggle() {}, remove() {}, add() {} },
+      addEventListener(t, f) { (L[t] = L[t] || []).push(f); },
+      fire(t, ev = {}) { (L[t] || []).forEach((f) => f(Object.assign({ preventDefault() {}, target: e }, ev))); },
+      querySelectorAll: () => [], appendChild(c) { e.children.push(c); return c; }, removeChild() { e.children.shift(); },
+      get firstChild() { return e.children[0]; }, replaceChildren() { e.children = []; },
+      setAttribute(k, v) { attrs[k] = String(v); }, getAttribute: (k) => attrs[k], removeAttribute(k) { delete attrs[k]; },
+      hasAttribute: (k) => k in attrs, select() {}, focus() { doc.activeElement = e; }, scrollIntoView() { e.seen++; } };
+    all.push(e);
+    return e;
+  };
+  const doc = { activeElement: null, documentElement: {}, getElementById: (id) => (els[id] = els[id] || mk(id)),
+    createElement: () => mk(''), addEventListener() {} };
+  const near = doc.getElementById('near-input');
+  near.setAttribute('data-sz-here', ''); near.value = 'My location';
+  const fetch = async (u) => {
+    n[u] = (n[u] || 0) + 1;
+    if (down.has(u)) throw new Error('network lost');
+    return files[u] === undefined ? { ok: false, status: 404 } : { ok: true, json: async () => JSON.parse(JSON.stringify(files[u])) };
+  };
+  const { state } = new Function('document', 'window', 'location', 'localStorage', 'sessionStorage', 'fetch', 'navigator', 'console',
+    fs.readFileSync(`${REPO}/resources/viewer/i18n/runtime.js`, 'utf8') + PAGE_SRC + '\nreturn { state };')(
+    doc, { addEventListener() {}, dispatchEvent() {}, localStorage: { getItem: () => null }, location: {} },
+    { pathname: '/places.html', search: '', hash },
+    { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem() {} }, { getItem: () => null }, fetch,
+    { geolocation: { getCurrentPosition: (f) => gets.push(f) } }, { log() {}, warn() {} });
+  await tick();
+  return { state, doc, near, down, n, gets, rows: els['near-results'], says: () => els['status-text'],
+    noOrigin() { state.originMode = 'none'; },
+    async type(text) { els.q.value = text; els.q.fire('input'); await tick(230); },
+    async near_(text) { near.value = text; near.fire('input'); await tick(230); },
+    async tapChip(id) { all.find((e) => e.dataset.cat === id).fire('click'); await tick(); },
+    recents: () => JSON.parse(store.streetzim_recent_searches || '[]').map((r) => r.value) };
+}
+
+await okPage('Find: a chip that could not load says so, and is loaded by the next tap', async () => {
+  const p = await findPage(); p.noOrigin();
+  p.down.add('/category-index/chip-bars.json');
+  await p.tapChip('bars');
+  assert.deepStrictEqual([p.says().dataset.state, p.says().textContent], ['error', 'Couldn\'t load ‘Bars’: network lost']);
+  p.down.clear();
+  await p.tapChip('bars'); await p.tapChip('bars');
+  assert.deepStrictEqual([p.says().textContent, p.n['/category-index/chip-bars.json']], ['1 match.', 2]);
+});
+await okPage('Find: a chip in several files shows those that came, and asks again for the rest', async () => {
+  const p = await findPage(); p.noOrigin();
+  const part = '/category-index/chip-shops-1.json';
+  p.down.add(part);
+  await p.tapChip('shops');
+  assert.strictEqual(p.state.results.length, 1);
+  p.down.clear();
+  await p.tapChip('shops'); await p.tapChip('shops');
+  assert.deepStrictEqual([p.state.results.length, p.n[part]], [2, 2]);
+  await p.tapChip('shops'); await p.tapChip('shops');
+  assert.strictEqual(p.n[part], 2);                         // all of it: kept
+});
+await okPage('Find: a category in geo shards is read around the origin of now, and says when it could not be', async () => {
+  // A map from before the chip files: the chip filters its whole category.
+  const at = (n, lat) => ({ n, t: 'poi', s: 'bar', a: lat, o: 1 });
+  const files = { ...FILES, '/category-index/manifest.json': { categories: { poi: 2 }, category_shards: { poi: {
+    layout: 'geo', sub_chunks: ['0', '1'], shards: [[1, 1, 1, 1, 400, 20e6], [50, 1, 50, 1, 400, 20e6]] } } },
+    '/category-index/poi-0.json': Array.from({ length: 300 }, () => at('South', 1)),
+    '/category-index/poi-1.json': Array.from({ length: 300 }, () => at('North', 50)) };
+  const p = await findPage({ files, hash: '#lat=1&lon=1' });
+  p.down.add('/category-index/poi-0.json'); p.down.add('/category-index/poi-1.json');
+  await p.tapChip('bars');
+  assert.deepStrictEqual([p.says().dataset.state, p.says().textContent],
+    ['error', 'Couldn\'t load ‘Bars’: the category index could not be loaded']);
+  p.down.clear();
+  await p.tapChip('bars'); await p.tapChip('bars');
+  assert.strictEqual(p.state.results[0].n, 'South');
+  p.state.origin = { lat: 50, lon: 1 };
+  await p.tapChip('bars'); await p.tapChip('bars');
+  assert.strictEqual(p.state.results[0].n, 'North');
+});
+await okPage('Find: a name search whose index did not arrive is not "No matches"', async () => {
+  const p = await findPage(); p.noOrigin();
+  p.down.add('/search-data/ch.json');
+  await p.type('chicago');
+  assert.deepStrictEqual([p.says().dataset.state, p.says().textContent], ['error', 'Couldn\'t load the search index: network lost']);
+  await p.near_('chicago');
+  assert.deepStrictEqual(p.rows.children.map((r) => r.textContent), ['Couldn\'t load the search index: network lost']);
+  p.down.clear();
+  await p.type('chicago ');
+  assert.deepStrictEqual([p.says().dataset.state, p.state.results.length], ['done', 2]);
+  await p.type('chzzz');
+  assert.strictEqual(p.says().dataset.state, 'empty');      // the index's own answer
+  await p.near_('chzzz');
+  assert.deepStrictEqual(p.rows.children.map((r) => r.textContent), ['No matches.']);
+});
+await okPage('Find: the recent searches keep the query, not each pause on the way to it', async () => {
+  const p = await findPage(); p.noOrigin();
+  for (const q of ['chicago bar', 'ch', 'chi', 'Chicago']) await p.type(q);
+  assert.deepStrictEqual(p.recents(), ['Chicago', 'chicago bar']);
+  await p.type('chi');                                      // shorter: another search
+  assert.deepStrictEqual(p.recents(), ['chi', 'Chicago', 'chicago bar']);
+});
+await okPage('Find: the position found does not overwrite what is typed in "Search near"', async () => {
+  const p = await findPage();
+  await p.type('chicago');                                  // asks for the position
+  assert.strictEqual(p.gets.length, 1);
+  p.near.focus(); p.near.value = 'Chic'; p.near.fire('input');
+  p.gets[0]({ coords: { latitude: 1, longitude: 1 } }); await tick(230);
+  assert.deepStrictEqual([p.near.value, p.rows.children.length], ['Chic', 2]);
+  const q = await findPage();                               // untouched: it is said there
+  await q.type('chicago'); q.gets[0]({ coords: { latitude: 1, longitude: 1 } });
+  assert.strictEqual(q.near.hasAttribute('data-sz-here'), true);
+});
+await okPage('Find: typing left in "Search near" gives way to where the search is', async () => {
+  const p = await findPage(); p.noOrigin();
+  const leave = () => { p.doc.activeElement = null; p.near.fire('blur'); };
+  const says = () => [p.near.value, p.near.hasAttribute('data-sz-here')];
+  // One letter, left at once: no list comes for it.
+  p.near.focus(); p.near.value = 'C'; p.near.fire('input'); leave(); await tick(230);
+  assert.deepStrictEqual(says(), ['My location', true]);
+  // Its list is open: it stays (a row is tapped after the field is left).
+  p.near.focus(); await p.near_('Chicago'); leave();
+  assert.deepStrictEqual([p.near.value, p.rows.hidden], ['Chicago', false]);
+  p.rows.children[0].fire('click'); await tick();
+  assert.deepStrictEqual(says(), ['Chicago Bar', false]);
+  // Escape, and the field left: the place picked.
+  p.near.focus(); await p.near_('Chic'); p.near.fire('keydown', { key: 'Escape' });
+  assert.strictEqual(p.near.value, 'Chic');
+  leave();
+  assert.deepStrictEqual(says(), ['Chicago Bar', false]);
+  // Or a search by name asked for meanwhile, from the keyboard.
+  p.near.focus(); await p.near_('Chic'); leave();
+  await p.type('chicago');
+  assert.deepStrictEqual([...says(), p.rows.hidden], ['Chicago Bar', false, true]);
+});
+await okPage('Find: results found while part of the index did not arrive say so', async () => {
+  const p = await findPage(); p.noOrigin();
+  const said = () => [p.says().dataset.state, p.says().textContent];
+  p.down.add('/category-index/chip-shops-1.json');
+  await p.tapChip('shops');
+  assert.deepStrictEqual(said(), ['done', '1 match. — Couldn\'t load ‘Shops’: network lost']);
+  p.down.clear();
+  await p.tapChip('shops'); await p.tapChip('shops');
+  assert.deepStrictEqual(said(), ['done', '2 matches.']);
+  // A category in geo shards, filtered for the chip: the near shard is lost
+  // and the other has none.
+  const at = (n, s, lat) => ({ n, t: 'poi', s, a: lat, o: 1 });
+  const files = { ...FILES, '/category-index/manifest.json': { categories: { poi: 2 }, category_shards: { poi: {
+    layout: 'geo', sub_chunks: ['0', '1'], shards: [[1, 1, 1, 1, 400, 1000], [50, 1, 50, 1, 400, 1000]] } } },
+    '/category-index/poi-0.json': [at('Pub', 'bar', 1)], '/category-index/poi-1.json': [at('Bank', 'bank', 50)] };
+  const g = await findPage({ files, hash: '#lat=1&lon=1' });
+  g.down.add('/category-index/poi-0.json');
+  await g.tapChip('bars');
+  assert.deepStrictEqual([g.says().dataset.state, g.says().textContent],
+    ['error', 'Couldn\'t load ‘Bars’: the category index could not be loaded']);
+  // A chip in geo shards itself.
+  const geo = { ...files, '/category-index/manifest.json': { chips: { bars: files['/category-index/manifest.json'].category_shards.poi } },
+    '/category-index/chip-bars-0.json': [at('Pub', 'bar', 1)], '/category-index/chip-bars-1.json': [at('Far', 'bar', 50)] };
+  const s = await findPage({ files: geo, hash: '#lat=1&lon=1' });
+  s.down.add('/category-index/chip-bars-0.json');
+  await s.tapChip('bars');
+  assert.deepStrictEqual([s.says().dataset.state, s.state.results.length], ['done', 1]);
+  assert.match(s.says().textContent, / — Couldn't load ‘Bars’\.$/);
+  // A name search, half of whose files came.
+  const half = await findPage({ files: { ...FILES, '/search-data/manifest.json': { chunks: { 'ch-0': 1, 'ch-1': 1 }, sub_chunks: { ch: ['ch-0', 'ch-1'] } },
+    '/search-data/ch-0.json': [REC('Chicago Deli')], '/search-data/ch-1.json': [REC('Chicago Bar')] } });
+  half.noOrigin(); half.down.add('/search-data/ch-1.json');
+  await half.type('chicago');
+  assert.deepStrictEqual([half.says().dataset.state, half.says().textContent],
+    ['done', '1 match. — Couldn\'t load the search index: network lost']);
+});
+await okPage('Find: #cat= takes a chip\'s earlier ids, and one unknown leaves the page usable', async () => {
+  const old = await findPage({ hash: '#cat=restaurants&lat=1&lon=1' }); await tick(40);
+  assert.deepStrictEqual([old.state.chip && old.state.chip.id, old.says().textContent.slice(0, 1)], ['food', '1']);
+  const gone = await findPage({ hash: '#cat=museums&lat=1&lon=1', files: { ...FILES,
+    '/category-index/manifest.json': { chips: { bars: {} }, categories: {} } } }); await tick(40);
+  assert.match(gone.says().textContent, /^No .+ in this map$/);
+  const none = await findPage({ hash: '#cat=nonsense' });
+  assert.strictEqual(none.says().textContent, 'Type to search, or pick a category above.');
+  const q = await findPage({ hash: '#cat=nonsense&q=chicago&lat=1&lon=1' }); await tick(40);
+  assert.strictEqual(q.state.results.length, 2);
+});
+await okPage('Find: "Search near" is a combobox and scrolls to the row the arrows are on', async () => {
+  const p = await findPage(); p.noOrigin();
+  await p.near_('chicago');
+  assert.deepStrictEqual(p.rows.children.map((r) => r.attrs['aria-selected']), ['true', 'false']);
+  p.near.fire('keydown', { key: 'ArrowDown' });
+  const row = p.rows.children[1];
+  assert.deepStrictEqual([p.near.attrs['aria-activedescendant'], row.seen, p.near.attrs['aria-expanded']], [row.id, 1, 'true']);
+  p.near.fire('keydown', { key: 'Escape' });
+  assert.deepStrictEqual([p.near.attrs['aria-activedescendant'], p.near.attrs['aria-expanded']], [undefined, 'false']);
+  assert.match(PLACES, /<span id="status-text"[^>]* role="status"/);
 });
 
 console.log(`\n${pass} passed`);

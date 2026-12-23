@@ -29,9 +29,17 @@ var _findResultsState = {
   detailPanel:   null,  // root <div> of the place detail bottom-sheet (or null)
   detailBackdrop: null, // semi-transparent backdrop behind detail panel
   scrollDebounce: null,
+  // the card the keyboard went to (Tab, the arrows), which is then the
+  // current one even where it cannot be scrolled to the centre; -1: none
+  keyCard: -1,
 };
 
-function renderFindResultsFromStash(map) {
+// `stash`: the results to show, from this page (a chip, a sub-filter,
+// "Search this area"). Without it, the ones places.html left in
+// sessionStorage. In-page results do not travel through the storage: where
+// it is full or refused (private windows, sandboxed frames, some WebViews)
+// a chip tap cleared the last results and showed nothing.
+function renderFindResultsFromStash(map, stash) {
   // A render that keeps the view must not let the previous render's
   // camera flight carry on (tap Gas, which flies to the nearest
   // stations, then Food & Drink: the food pins were left off screen).
@@ -40,21 +48,22 @@ function renderFindResultsFromStash(map) {
     try { map.stop(); } catch (e) {}
   }
   clearFindResults();
-  var raw;
-  try { raw = sessionStorage.getItem(FIND_RESULTS_STASH_KEY); }
-  catch (e) { return; }
-  if (!raw) return;
-  var stash;
-  try { stash = JSON.parse(raw); }
-  catch (e) { return; }
+  if (!stash) {
+    var raw;
+    try { raw = sessionStorage.getItem(FIND_RESULTS_STASH_KEY); }
+    catch (e) { return; }
+    if (!raw) return;
+    try { stash = JSON.parse(raw); }
+    catch (e) { return; }
+    // Drop the stash after parsing so a refresh doesn't re-fire.
+    // The data lives on `_findResultsState` for the lifetime of the
+    // open carousel.
+    try { sessionStorage.removeItem(FIND_RESULTS_STASH_KEY); }
+    catch (e) {}
+  }
   if (!stash || !Array.isArray(stash.items) || stash.items.length === 0) {
     return;
   }
-  // Drop the stash after parsing so a refresh doesn't re-fire.
-  // The data lives on `_findResultsState` for the lifetime of the
-  // open carousel.
-  try { sessionStorage.removeItem(FIND_RESULTS_STASH_KEY); }
-  catch (e) {}
   _findResultsState.map    = map;
   // Sub-filter handling: the stash carries the FULL set of items
   // for the active chip plus an optional subFilter ("italian_-
@@ -65,6 +74,7 @@ function renderFindResultsFromStash(map) {
   _findResultsState.allItems = stash.items;
   _findResultsState.subFilter = stash.subFilter || null;
   _findResultsState.label = stash.label || '';
+  _findResultsState.fromView = !!stash.fromView;
   if (stash.subFilter) {
     stash.items = stash.items.filter(function(r) {
       return (r.s || '') === stash.subFilter;
@@ -198,13 +208,15 @@ function renderFindResultsFromStash(map) {
     if (_findResultsState.moveHandler) {
       try { map.off('moveend', _findResultsState.moveHandler); } catch (e) {}
     }
-    _findResultsState.anchorCenter = map.getCenter();
-    _findResultsState.anchorZoom   = map.getZoom();
+    // Narrowed results were found where the whole list was (stash.anchor).
+    _findResultsState.anchorCenter = stash.anchor ? stash.anchor.center : map.getCenter();
+    _findResultsState.anchorZoom   = stash.anchor ? stash.anchor.zoom : map.getZoom();
     _findResultsState.moveHandler  = function() {
       if (!_findResultsState.strip) return;
       if (_searchAreaThresholdReached(map)) _showSearchAreaPill(map);
     };
     map.on('moveend', _findResultsState.moveHandler);
+    if (stash.anchor) _findResultsState.moveHandler();   // the pill again, if it was up
   });
   // 'idle' fires only after a render. When the camera stays put (the view
   // is kept) and nothing else redraws, it would never come and the pill
@@ -318,8 +330,7 @@ function _findResultPopup(map, r) {
 // item set (`_findResultsState.allItems`) so the histogram doesn't
 // shrink as the user narrows; only the displayed cards/markers
 // shrink. Tapping a chip swaps `_findResultsState.subFilter` and
-// re-runs the render path (via session-storage stash) with the
-// new filter applied.
+// re-runs the render path with the new filter applied.
 function _renderSubfilterRow(map, stash) {
   var all = _findResultsState.allItems || stash.items || [];
   var counts = new Map();
@@ -409,15 +420,26 @@ function _applySubFilter(map, sub) {
   var chip = _findResultsState.activeChip;
   var origin = _findResultsState.origin;
   var label = _findResultsState.label || (chip ? szChipLabel(chip.id, chip.label) : szT('find.results', 'Results'));
+  _cancelChipLoad();   // another chip still loading: this one was gone on with
+  // Results found in the view do not move the camera when narrowed, unless
+  // the reader has left them since (a swipe to a far card, a pan) and none
+  // of those that remain would show. A flight to a card stops here, or what
+  // shows now would not be what shows after it.
+  try { map.stop(); } catch (e) {}
+  _hideSearchAreaPill();
+  var rect = _findVisibleRect(map);
+  var fromView = _findResultsState.fromView && all.some(function(r) {
+    return (!sub || (r.s || '') === sub) && _findRecordVisible(map, rect, r);
+  });
   var stash = {
     label: label, origin: origin, items: all,
     chipId: chip ? chip.id : undefined,
     subFilter: sub || undefined,
+    fromView: fromView,
+    anchor: fromView && _findResultsState.anchorCenter
+      ? { center: _findResultsState.anchorCenter, zoom: _findResultsState.anchorZoom } : undefined,
   };
-  try {
-    sessionStorage.setItem(FIND_RESULTS_STASH_KEY, JSON.stringify(stash));
-  } catch (e) {}
-  renderFindResultsFromStash(map);
+  renderFindResultsFromStash(map, stash);
 }
 
 function _renderFindResultsStrip(map, stash) {
@@ -455,13 +477,14 @@ function _renderFindResultsStrip(map, stash) {
   var closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.title = szT('find.clear_results', 'Clear results');
+  closeBtn.setAttribute('aria-label', closeBtn.title);   // not its "×"
   closeBtn.textContent = '×';
   closeBtn.style.cssText = (
     'flex:0 0 auto; background:transparent; border:none;'
     + 'font-size:18px; line-height:1; cursor:pointer; color:var(--szd-fg-3, #666);'
     + 'padding:2px 6px;'
   );
-  closeBtn.addEventListener('click', clearFindResults);
+  closeBtn.addEventListener('click', _closeFindResults);
   header.appendChild(closeBtn);
   strip.appendChild(header);
 
@@ -522,18 +545,11 @@ function _renderFindResultsStrip(map, stash) {
 
   // Watch for the centered card. IntersectionObserver with a tall
   // narrow root margin would work, but the simpler signal is just
-  // the scroll position — debounced so a fast swipe doesn't fire
-  // a flyTo for every transitional card.
-  track.addEventListener('scroll', function() {
-    if (_findResultsState.scrollDebounce) {
-      clearTimeout(_findResultsState.scrollDebounce);
-    }
-    _findResultsState.scrollDebounce = setTimeout(function() {
-      var idx = _findCenteredCardIdx();
-      if (idx >= 0 && idx !== _findResultsState.active) {
-        _setActiveResult(map, idx, /*flyTo*/true);
-      }
-    }, 120);
+  // the scroll position.
+  track.addEventListener('scroll', _settleActiveCard);
+  // The strip moved by hand: the centred card is the one meant again.
+  ['wheel', 'touchstart', 'pointerdown'].forEach(function(t) {
+    track.addEventListener(t, function() { _findResultsState.keyCard = -1; }, { passive: true });
   });
 
   _findResultsState.strip = strip;
@@ -688,20 +704,16 @@ function _searchAreaApply(map) {
     }, 1800);
     return;
   }
-  // Tear down the old visuals (markers + strip) but keep the
-  // session: stash a fresh stash with the filtered items and
-  // re-enter the render path so all the wiring is consistent.
+  _cancelChipLoad();
+  // Re-enter the render path with the filtered items, so all the wiring
+  // is consistent (it clears the old markers and strip).
   var origin = _findResultsState.origin;
   // The strip's title without its count, which is what this read off the
   // strip's text before it was translatable.
   var label = _findResultsState.label || szT('find.results', 'Results');
-  clearFindResults();
-  try {
-    sessionStorage.setItem(FIND_RESULTS_STASH_KEY, JSON.stringify({
-      label: label, origin: origin, items: filtered, fromView: true,
-    }));
-  } catch (e2) {}
-  renderFindResultsFromStash(map);
+  renderFindResultsFromStash(map, {
+    label: label, origin: origin, items: filtered, fromView: true,
+  });
 }
 
 function _findResultsKeydown(e) {
@@ -714,7 +726,7 @@ function _findResultsKeydown(e) {
   }
   var n = _findResultsState.items ? _findResultsState.items.length : 0;
   if (n === 0) return;
-  var active = _findResultsState.active;
+  var active = _findResultsState.keyCard >= 0 ? _findResultsState.keyCard : _findResultsState.active;
   // Escape closes the detail panel before teardown of the carousel
   // so the user can step out of the panel without losing their browse.
   if (e.key === 'Escape') {
@@ -722,18 +734,26 @@ function _findResultsKeydown(e) {
     if (_findResultsState.detailPanel) {
       _hidePlaceDetail();
     } else {
-      clearFindResults();
+      _closeFindResults();
     }
     return;
   }
+  // Another handler's key (the arrows on a photo, 305), or a dialog's (the
+  // place sheet, About): the cards do not move under it.
+  if (e.defaultPrevented || _findResultsState.detailPanel
+      || (t && t.closest && t.closest('[aria-modal="true"]'))) return;
+  // Enter on a button or a link is that button's: the chips, the x and the
+  // links all opened the current card's sheet instead.
+  if (e.key === 'Enter' && t && t.closest && t.closest('button, a[href], [role="button"]')) return;
   // Right to left, the first card is on the right (szArrowStep).
   var step = szArrowStep(e.key);
-  if (step > 0) {
+  if (step) {
     e.preventDefault();
-    _scrollCarouselTo(Math.min(n - 1, (active < 0 ? 0 : active) + 1));
-  } else if (step < 0) {
-    e.preventDefault();
-    _scrollCarouselTo(Math.max(0, (active < 0 ? 0 : active) - 1));
+    var to = Math.max(0, Math.min(n - 1, (active < 0 ? 0 : active) + (step > 0 ? 1 : -1)));
+    // Focus goes along: Enter is then this card's, not that of the chip or
+    // the card focus was on.
+    _focusCard(to);
+    _scrollCarouselTo(to);
   } else if (e.key === 'Enter') {
     if (active < 0) return;
     e.preventDefault();

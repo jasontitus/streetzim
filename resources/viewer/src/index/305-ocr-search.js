@@ -1789,8 +1789,7 @@ function initSignSearch(map, config) {
     }
     // a category left open (its pins, its cards at the bottom), or still
     // loading, would bury them
-    if (typeof _chipLoadSeq === 'number') _chipLoadSeq++;
-    if (typeof clearFindResults === 'function') clearFindResults();
+    _closeFindResults();
     var w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
     group.forEach(function (g) {
       var mk = new maplibregl.Marker({ color: '#ea580c' }).setLngLat([g.lon, g.lat]).addTo(map);
@@ -2180,8 +2179,7 @@ function initSignSearch(map, config) {
       drawPart(WHOLE, canvas, true);
       resetView();
       readPart(WHOLE);
-    },
-                           function (err) { if (seq === loadSeq) failed(err, rs); });
+    }).catch(function (err) { if (seq === loadSeq) failed(err, rs); });
   }
   // Reads `part` of the photo (WHOLE, or what the frame showed: "Search this
   // part") and searches its lines, as a photo of that part alone would be.
@@ -2196,9 +2194,17 @@ function initSignSearch(map, config) {
     setStatus(szT('search.photo_reading', 'Reading the photo…'), 'reading');
     var t0 = Date.now(), rs = ++readSeq;
     curPart = part;
-    var image = drawPart(part, readCanvas);
-    readK = image.k;
-    paint([]);
+    // A phone out of canvas memory has no context to draw in, or no pixels
+    // to give: said like any other failure, not "Reading..." for good.
+    var image;
+    try {
+      image = drawPart(part, readCanvas);
+      readK = image.k;
+      paint([]);
+    } catch (err) {
+      failed(err, rs);
+      return Promise.resolve();
+    }
     // tools/ocr_photos.mjs: what the recognizers read, kept to search again
     // (__szSignItems.keep), or given in its place (.give, one per read).
     var hook = window.__szSignItems, given = hook && hook.give && hook.give.length ? hook.give.shift() : null;
