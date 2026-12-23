@@ -89,6 +89,16 @@ export async function handleRequest(request) {
     return reply(502, 'archive.org unreachable: ' + (err && err.message || err));
   }
 
+  // archive.org's servers answer some ranges with 200 and the whole file.
+  // Passed on, that is gigabytes to whoever asked for one block, and the
+  // Cache-Control below would have kept it for a day under this range's
+  // URL. (Also a file that changed under an If-Range: whole files are
+  // never sent from here, as the 400 above says.)
+  if (request.method === 'GET' && upstream.status === 200) {
+    if (upstream.body) upstream.body.cancel().catch(() => {});
+    return reply(503, 'archive.org ignored the range; try again');
+  }
+
   const out = new Headers(CORS);
   for (const name of PASS_THROUGH) {
     const value = upstream.headers.get(name);

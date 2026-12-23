@@ -7,7 +7,9 @@ requests but send no CORS headers, and its `/cors/` endpoint sends CORS
 headers but ignores Range, so the browser needs this small proxy in
 between. It forwards ranged GET/HEAD requests for `streetzim-*` items to
 `https://archive.org/download/…`, streams the bytes back and adds the CORS
-headers. Nothing is buffered or stored.
+headers. Nothing is buffered or stored. When archive.org ignores the range
+and answers `200` with the whole file, the proxy answers `503` instead: the
+viewer asks again, and neither it nor a CDN is handed gigabytes.
 
 Files:
 
@@ -16,6 +18,8 @@ Files:
 - `worker.js`, `wrangler.toml` — Cloudflare Workers packaging.
 - `node-adapter.mjs`, `serve-local.mjs` — run the handler on Node for
   local testing (`node preview-proxy/serve-local.mjs 8766`).
+  `tests/preview_proxy_js.test.mjs` covers what archive.org cannot be made
+  to do; `tests/test_preview_proxy.mjs` asks the real one.
 - `firebase/` — optional Cloud Functions (2nd gen) packaging
   (`index.mjs`, `package.json`) for serving it from streetzim.web.app
   itself via a Hosting rewrite. Blaze plan, and Hosting bills every

@@ -114,6 +114,8 @@ await scenario('lang-all', '#lang=all&country=Japan', { locale: 'de-DE' }, async
   const first = await show(pg); await pg.fill('#f-q', 'tokyo'); await pg.waitForTimeout(400); return { first, after: await show(pg) };
 });
 await scenario('german', '', { locale: 'de-DE' });
+await scenario('hawaiian', '', { locale: 'haw-US' });
+await scenario('norwegian', '', { locale: 'nb-NO' });
 await scenario('desktop-de', '#lang=de');
 // maps with today's viewer (the worker's file): Taipei's worker answers,
 // Hawaii's does not (archive.org's file, here /fallback/, instead)

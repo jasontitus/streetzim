@@ -7,10 +7,12 @@
 // cluster, and a zstd cluster when Node has zstd) plus, when given, a real
 // ZIM through scripts/serve-web-local.py, and checks that every entry read
 // over HTTP is byte-identical to the Blob-backed reader, that raw clusters
-// are read piecemeal, that requests coalesce, and that a server which
-// ignores Range is refused before it streams the whole file.
+// are read piecemeal, that requests coalesce, that a server which ignores
+// Range is refused before it streams the whole file, and that a connection
+// which goes silent (before or after the headers) is given up.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -23,7 +25,7 @@ const REAL_ZIM = process.argv[2] || process.env.ZIM_FILE || '';
 
 // ---------- load the reader the way the service worker does ----------
 function loadReader() {
-  const ctx = { console, fetch, TextDecoder, DataView, Uint8Array, Map, Promise, setTimeout };
+  const ctx = { console, fetch, TextDecoder, DataView, Uint8Array, Map, Promise, setTimeout, clearTimeout, AbortController };
   ctx.self = ctx; ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'web/drive/fzstd.js'), 'utf8'), ctx);
@@ -143,13 +145,240 @@ async function main() {
 
     await check('a server that ignores Range is refused before streaming the file', async () => {
       const src = new HttpSource(`http://127.0.0.1:${PLAIN}/synthetic.zim`);
-      await assert.rejects(() => src.open(), /ignores Range/);
+      await assert.rejects(() => src.open(), (e) => /ignores Range/.test(e.message) && e.upstream === true);
       assert.equal(src.size, 0);
+      assert.equal(src.stats.requests, 3, 'asked again twice, no more');
+    });
+
+    // A server whose answer to each range is scripted: `script(n, res, body)`
+    // gets the n-th request (from 1); returning true means it was handled.
+    async function scripted(script, run) {
+      const seen = { requests: 0, closed: 0 };
+      const srv = http.createServer((req, res) => {
+        const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
+        const a = +m[1], b = Math.min(+m[2], zim.length - 1);
+        const headers = { 'Content-Range': `bytes ${a}-${b}/${zim.length}`, 'Content-Length': b - a + 1 };
+        res.on('close', () => { if (!res.writableFinished) seen.closed++; });
+        if (script(++seen.requests, res, zim.subarray(a, b + 1), headers)) return;
+        res.writeHead(206, headers);
+        res.end(zim.subarray(a, b + 1));
+      });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      try { await run(`http://127.0.0.1:${srv.address().port}/s.zim`, seen); }
+      finally { srv.closeAllConnections(); srv.close(); }
+    }
+    const within = (ms, p, what) => {
+      let timer;
+      return Promise.race([p, new Promise((_, no) => { timer = setTimeout(() => no(new Error(what + ' still waiting after ' + ms + ' ms')), ms); })])
+        .finally(() => clearTimeout(timer));
+    };
+    const BS = 64 * 1024;
+
+    await check('a 200 to one range is not read, and the range is asked for again', async () => {
+      await scripted((n, res) => {
+        if (n !== 2) return false;
+        res.writeHead(200, { 'Content-Length': 1e9 });     // the whole file, never ending
+        res.write(Buffer.alloc(1000));
+        return true;
+      }, async (url, seen) => {
+        const src = new HttpSource(url, { blockSize: BS });
+        await src.open();
+        const got = await within(8000, src.slice(BS, BS + 10).arrayBuffer(), 'the read');
+        assert.ok(Buffer.from(got).equals(zim.subarray(BS, BS + 10)));
+        assert.equal(seen.requests, 3);
+        await new Promise((r) => setTimeout(r, 100));
+        assert.equal(seen.closed, 1, 'the body of the 200 was cancelled');
+      });
+    });
+
+    await check('no answer in stallMs: the connection is dropped and asked again, for everyone waiting on it', async () => {
+      await scripted((n) => n === 2, async (url, seen) => {  // the 2nd request is never answered
+        const src = new HttpSource(url, { blockSize: BS, stallMs: 200 });
+        await src.open();
+        const first = src.slice(BS, BS + 10).arrayBuffer();
+        await new Promise((r) => setTimeout(r, 100));
+        const joined = src.slice(BS + 20, BS + 30).arrayBuffer();   // the same block, in flight
+        const [a, b] = await within(8000, Promise.all([first, joined]), 'the reads');
+        assert.ok(Buffer.from(a).equals(zim.subarray(BS, BS + 10)));
+        assert.ok(Buffer.from(b).equals(zim.subarray(BS + 20, BS + 30)));
+        assert.equal(seen.requests, 3, 'one retry shared by both');
+        assert.equal(seen.closed, 1, 'the silent connection was closed');
+      });
+    });
+
+    await check('a server that never answers is upstream trouble, after two waits', async () => {
+      await scripted((n) => n > 1, async (url, seen) => {
+        const src = new HttpSource(url, { blockSize: BS, stallMs: 200 });
+        await src.open();
+        await assert.rejects(within(8000, src.slice(BS, BS + 10).arrayBuffer(), 'the read'),
+                             (e) => e.upstream === true && /no answer/.test(e.message));
+        assert.equal(seen.requests, 3);
+        assert.equal(src.inflight.size, 0);
+      });
+    });
+
+    await check('a download that stops half way is given up; the next read of the block starts afresh', async () => {
+      for (const exact of [false, true]) {
+        await scripted((n, res, body, headers) => {
+          if (n !== 2) return false;
+          res.writeHead(206, headers);
+          res.write(body.subarray(0, body.length >> 1));
+          return true;
+        }, async (url, seen) => {
+          const src = new HttpSource(url, { blockSize: BS, stallMs: 200 });
+          await src.open();
+          await assert.rejects(within(8000, src.slice(BS, BS + 1000, { exact }).arrayBuffer(), 'the read'),
+                               (e) => e.upstream === true && /stopped/.test(e.message));
+          assert.equal(src.inflight.size, 0, 'a failed read is not kept');
+          const got = await within(8000, src.slice(BS, BS + 1000, { exact }).arrayBuffer(), 'the second read');
+          assert.ok(Buffer.from(got).equals(zim.subarray(BS, BS + 1000)));
+          await new Promise((r) => setTimeout(r, 50));
+          assert.equal(seen.closed, 1, 'the stalled connection was closed');
+        });
+      }
+    });
+
+    // One link for everything: `queue` holds what each response still has to
+    // send, and `serve` decides whose bytes go next.
+    async function sharedLink(bytesPerTick, inTurn, run) {
+      const queue = [];
+      const tick = setInterval(() => {
+        let left = bytesPerTick;
+        while (left > 0 && queue.length) {
+          const q = queue.shift();
+          if (!q.head) { q.res.writeHead(206, q.headers); q.head = true; }
+          const part = q.body.subarray(0, left);
+          q.res.write(part);
+          q.body = q.body.subarray(part.length);
+          left -= part.length;
+          if (!q.body.length) q.res.end();
+          else if (inTurn) queue.unshift(q);          // this one to its end first
+          else { queue.push(q); break; }
+        }
+      }, 20);
+      try {
+        await scripted((n, res, body, headers) => {
+          if (n === 1) return false;                  // open()
+          queue.push({ res, body, headers, head: false });
+          return true;
+        }, run);
+      } finally { clearInterval(tick); }
+    }
+
+    await check('fourteen reads over one slow link all arrive, however long the last waits its turn', async () => {
+      for (const inTurn of [true, false]) {
+        await sharedLink(16384, inTurn, async (url, seen) => {
+          const src = new HttpSource(url, { blockSize: BS, stallMs: 300 });
+          await src.open();
+          const t0 = Date.now();
+          const reads = Array.from({ length: 14 }, (_, i) => src.slice(i * 100000, i * 100000 + 100000, { exact: true }).arrayBuffer());
+          const got = await within(15000, Promise.all(reads), 'the reads');
+          assert.ok(Date.now() - t0 > 3 * 300, 'the link was not slow enough to prove anything');
+          got.forEach((g, i) => assert.ok(Buffer.from(g).equals(zim.subarray(i * 100000, i * 100000 + 100000))));
+          assert.equal(seen.requests, 15, 'nothing was asked for twice');
+          assert.equal(seen.closed, 0);
+        });
+      }
+    });
+
+    await check('a dead connection among live ones is given up in the end', async () => {
+      await scripted((n) => n === 2, async (url, seen) => {
+        assert.ok(2 * new HttpSource(url).deadMs + 1000 <= 300000, 'both attempts within what browsers let an event run');
+        const src = new HttpSource(url, { blockSize: BS, stallMs: 200, deadMs: 700 });
+        await src.open();
+        const t0 = Date.now();
+        const dead = src.slice(BS, BS + 10).arrayBuffer().then((b) => [b, Date.now() - t0]);
+        let done = false;
+        dead.then(() => { done = true; }, () => { done = true; });
+        while (!done && Date.now() - t0 < 6000) {      // its neighbours keep arriving
+          await src.slice(0, 100, { exact: true }).arrayBuffer();
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        const [got, ms] = await within(100, dead, 'the read');
+        assert.ok(Buffer.from(got).equals(zim.subarray(BS, BS + 10)));
+        assert.ok(ms >= 700, `given up after ${ms} ms although the source was alive`);
+        assert.equal(seen.closed, 1);
+      });
+    });
+
+    await check('a big body handed on unread counts as traffic, for as long as it may take within limits', async () => {
+      await scripted((n, res, body, headers) => {
+        if (n !== 3) return false;
+        setTimeout(() => { res.writeHead(206, headers); res.end(body); }, 500);
+        return true;
+      }, async (url, seen) => {
+        const src = new HttpSource(url, { blockSize: BS, stallMs: 200 });
+        await src.open();
+        const big = await src.openRange(0, 100000 - 1);           // 1 s at 100 KB/s
+        const got = await within(5000, src.slice(BS, BS + 10).arrayBuffer(), 'the read');
+        assert.ok(Buffer.from(got).equals(zim.subarray(BS, BS + 10)));
+        assert.equal(seen.requests, 3, 'the read was not given up while the big one could be on the link');
+        await big.body.cancel();
+      });
+      // It is over long before the reckoned time, and then the network dies.
+      const zeros = 100 * 1024 * 1024;
+      await scripted((n, res) => {
+        if (n === 1) { res.writeHead(206, { 'Content-Range': `bytes 0-${BS - 1}/${zeros}` }); res.end(zim.subarray(0, BS)); return true; }
+        if (n === 2) { res.writeHead(206, { 'Content-Range': `bytes 0-${zeros - 1}/${zeros}` }); res.end('early'); }
+        return true;
+      }, async (url) => {
+        const src = new HttpSource(url, { blockSize: BS, stallMs: 200 });
+        await src.open();
+        await (await src.openRange(0, zeros - 1)).text();
+        const t0 = Date.now();
+        await assert.rejects(within(5000, src.slice(BS, BS + 10).arrayBuffer(), 'the read'), /no answer/);
+        assert.ok(Date.now() - t0 < 2500, 'a dead network was waited for as long as the body might have taken');
+      });
+    });
+
+    await check('more bytes than asked for is an error, and the rest is not downloaded', async () => {
+      // A fake: Node's own server and client refuse a body past its length.
+      const self = {};
+      let cancelled = false, pulls = 0;
+      new Function('self', 'fetch', fs.readFileSync(path.join(ROOT, 'web/drive/zim-reader.js'), 'utf8'))(self, async () => new Response(
+        new ReadableStream({ pull(c) { pulls++; c.enqueue(new Uint8Array(30000)); }, cancel() { cancelled = true; } }),
+        { status: 206, headers: { 'Content-Range': 'bytes 0-65535/1000000' } }));
+      const src = new self.StreetZimHttpSource('https://x.test/a.zim', { blockSize: BS });
+      await assert.rejects(within(3000, src.open(), 'open'), (e) => /more than the 65536 bytes/.test(e.message) && e.upstream === true);
+      assert.ok(cancelled && pulls < 10);
+    });
+
+    await check('a range answered 200 is asked for again past the browser cache, others are not', async () => {
+      const self = {}, modes = [];
+      new Function('self', 'fetch', fs.readFileSync(path.join(ROOT, 'web/drive/zim-reader.js'), 'utf8'))(self, async (url, init) => {
+        modes.push(init.cache);
+        return modes.length === 1 ? new Response('whole', { status: 200 }) : new Response(new Uint8Array(100), {
+          status: 206, headers: { 'Content-Range': 'bytes 0-99/100' } });
+      });
+      const src = new self.StreetZimHttpSource('https://x.test/a.zim', { blockSize: 100 });
+      await src.open();
+      assert.deepEqual(modes, [undefined, 'reload']);
+    });
+
+    await check('slow is not stalled: a body longer than stallMs in all, with no long pause, arrives', async () => {
+      await scripted((n, res, body, headers) => {
+        if (n !== 2) return false;
+        res.writeHead(206, headers);
+        let i = 0;
+        const step = Math.ceil(body.length / 8);
+        const t = setInterval(() => {
+          res.write(body.subarray(i, i + step));
+          i += step;
+          if (i >= body.length) { clearInterval(t); res.end(); }
+        }, 100);
+        return true;
+      }, async (url, seen) => {
+        const src = new HttpSource(url, { blockSize: BS, stallMs: 400 });
+        await src.open();
+        const got = await within(8000, src.slice(BS, 2 * BS).arrayBuffer(), 'the read');
+        assert.ok(Buffer.from(got).equals(zim.subarray(BS, 2 * BS)));
+        assert.equal(seen.requests, 2);
+      });
     });
 
     await check('HEAD fallback when Content-Range is not readable', async () => {
       // Simulate a CORS server that hides Content-Range: wrap fetch.
-      const ctx = { console, TextDecoder, DataView, Uint8Array, Map, Promise, setTimeout };
+      const ctx = { console, TextDecoder, DataView, Uint8Array, Map, Promise, setTimeout, clearTimeout, AbortController };
       ctx.fetch = async (url, init) => {
         const res = await fetch(url, init);
         if (init && init.method === 'HEAD') return res;
@@ -170,7 +399,7 @@ async function main() {
       // The build worker's meter answers 503 + Retry-After: 3600 (exposed to
       // the page); retrying would spend more of the shared daily quota.
       const mkCtx = (answer) => {
-        const ctx = { console, TextDecoder, DataView, Uint8Array, Map, Promise, setTimeout };
+        const ctx = { console, TextDecoder, DataView, Uint8Array, Map, Promise, setTimeout, clearTimeout, AbortController };
         ctx.calls = 0;
         ctx.fetch = async (url, init) => { ctx.calls++; return answer(ctx.calls, url, init); };
         ctx.self = ctx; ctx.globalThis = ctx; vm.createContext(ctx);

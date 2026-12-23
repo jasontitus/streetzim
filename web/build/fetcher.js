@@ -96,6 +96,11 @@
     } finally {
       net.bytes += n; net.ms += performance.now() - t0;
       clearTimeout(timer);
+      // Every way out but a whole range leaves a body behind (a 200 is the
+      // whole map, an error page, a wrong range), and an unread body keeps
+      // its connection and goes on downloading; after a whole range this
+      // does nothing.
+      ac.abort();
       signal.removeEventListener('abort', outer);
     }
   }

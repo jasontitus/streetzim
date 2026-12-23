@@ -20,21 +20,19 @@ importScripts('./fzstd.js', './zim-reader.js');
 // changed viewer always produces a new precache and the old one is
 // dropped on activate. Keep the 'streetzim-drive-shell-' prefix — the
 // activate handler only deletes caches carrying it.
-const SHELL_CACHE = 'streetzim-drive-shell-81105c493d';
+const SHELL_CACHE = 'streetzim-drive-shell-890692bfc7';
 
+// One name per file: the names a page also goes by (viewer/index.html,
+// viewer/places.html) are looked up under these (shellKey).
 const SHELL_URLS = [
   './',
-  './index.html',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
   './preview-config.js',
   './viewer/',
-  './viewer/index.html',
-  './viewer/places.html',
-  // Canonical clean URL the viewer actually navigates to (Firebase
-  // cleanUrls + trailingSlash). Caching only `places.html` left the
-  // offline fallback with no entry for the URL that is requested.
+  // The clean URL the viewer navigates to (Firebase cleanUrls +
+  // trailingSlash), not places.html, which redirects to it.
   './viewer/places/',
   './viewer/routing-worker.js',
   './viewer/maplibre-gl.js',
@@ -44,6 +42,12 @@ const SHELL_URLS = [
   // cache) would fall through to MapLibre 6 and get no map.
   './viewer/maplibre-gl-legacy.js'
 ];
+
+// The viewer's page and scripts are made for each other: they are cached
+// from one deploy, or not at all (storeShell, shellResponse).
+const VIEWER_URLS = SHELL_URLS.filter((url) => url.startsWith('./viewer/'));
+
+const SHELL_PREFIX = 'streetzim-drive-shell-';
 
 // Files in /drive/viewer/ that are always part of the shell, never
 // the ZIM. Everything else under /drive/viewer/ is ZIM content.
@@ -234,23 +238,95 @@ async function getReader() {
 // + headers — the manual constructor has no redirect chain, which iOS
 // accepts. We keep `redirect: 'follow'` so the body is still the final
 // clean-URL content.
-async function cacheClean(cache, request, response) {
+async function cleanBody(response) {
   const body = await response.blob();
-  const clean = new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
-  return cache.put(request, clean);
+  const init = { status: response.status, statusText: response.statusText, headers: response.headers };
+  return () => new Response(body, init);      // a put uses its Response up
 }
 
+// The path a shell file is cached under: one, whichever of its names was
+// asked for, and without the query (?debug=1, ?bust=<ts>), so no file is
+// stored twice.
+function shellKey(url) {
+  const path = new URL(url, location.href).pathname;
+  return path.replace(/\/index(?:\.html)?\/?$/, '/').replace(/\/places(?:\.html)?$/, '/places/');
+}
+
+// This generation's cache, then the earlier ones, newest first (the Cache
+// API lists them in the order they were made). The earlier ones are gone
+// after activate, except for files this one could not get.
+async function shellCaches() {
+  const older = (await caches.keys()).filter((n) => n.startsWith(SHELL_PREFIX) && n !== SHELL_CACHE);
+  return [SHELL_CACHE, ...older.reverse()];
+}
+
+// The cached copy of a shell file and the cache it came from, or null.
+// `only`: look in that cache alone.
+async function shellMatch(url, only) {
+  for (const name of only ? [only] : await shellCaches()) {
+    const res = await (await caches.open(name)).match(shellKey(url));
+    if (res) return { res, name };
+  }
+  return null;
+}
+
+// Store what an install fetched ({ url, fresh }, without `fresh` where that
+// failed). `stores`: the new generation's cache, then the earlier ones,
+// newest first. With the storage full the earlier ones give way: first the
+// second names older workers stored pages under, then the old copy of
+// whatever is stored anew. Never the old copy of something still to be
+// stored: Chromium frees a deleted entry's room only once nothing holds it,
+// so the new one may not fit even then, and nothing could be put back.
+const SHELL_TWINS = ['./index.html', './viewer/index.html', './viewer/places.html'];
+async function storeShell(stores, files) {
+  const [cache, ...older] = stores;
+  const drop = (from, urls) => Promise.all(from.map((c) => Promise.all(urls.map((url) => c.delete(url).catch(() => {})))));
+  const stored = [];
+  let full = false;
+  const put = async (f) => {
+    try { await cache.put(f.url, f.fresh()); return true; }
+    catch (err) {
+      console.warn('[sw] not stored', f.url, err);
+      if (full) return false;
+      full = true;
+      await drop(older, [...SHELL_TWINS, ...stored]);
+      return put(f);
+    }
+  };
+  const keep = async (urls) => {
+    stored.push(...urls);
+    if (full) await drop(older, urls);
+  };
+  const viewer = files.filter((f) => VIEWER_URLS.includes(f.url));
+  for (const f of files) {
+    if (f.fresh && !viewer.includes(f) && await put(f)) await keep([f.url]);
+  }
+  // The viewer's files: all of them, or none where some cache has them all.
+  let whole = -1;
+  for (let i = 0; i < stores.length && whole < 0; i++) {
+    const hits = await Promise.all(VIEWER_URLS.map((url) => stores[i].match(url)));
+    if (hits.every(Boolean)) whole = i;
+  }
+  let ok = viewer.every((f) => f.fresh);
+  for (const f of viewer) {
+    if (!ok && whole >= 0) break;
+    if (!f.fresh || !(await put(f))) ok = false;
+  }
+  if (ok) await keep(VIEWER_URLS);
+  else if (whole > 0) await drop(stores.slice(0, whole), VIEWER_URLS);
+}
+
+// Every install ends with all the shell files at hand, each the newest that
+// could be had (the viewer's as one): what cannot be fetched or stored stays
+// in the earlier generation's cache, where shellMatch finds it and activate
+// leaves it. So
+// an update met on a bad connection or a full disk costs nothing offline,
+// and need not fail, which would download all of this again at every
+// navigation.
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
-    const cache = await caches.open(SHELL_CACHE);
-    // Bypass the browser HTTP cache — without {cache:'reload'}, cache.add
-    // can pull a stale copy that a prior deploy left in Safari's disk
-    // cache (e.g. HTML with max-age=3600 that hasn't expired yet).
-    await Promise.all(SHELL_URLS.map(async (url) => {
+    const stores = await Promise.all((await shellCaches()).map((n) => caches.open(n)));
+    const files = await Promise.all(SHELL_URLS.map(async (url) => {
       try {
         // HTML/manifest: bypass the HTTP cache outright (a prior deploy
         // can leave a stale copy in Safari's disk cache). Scripts and
@@ -259,11 +335,13 @@ self.addEventListener('install', (event) => {
         // deploy, which mattered on cellular.
         const res = await fetch(url, { cache: /\.(js|css)$/.test(url) ? 'no-cache' : 'reload' });
         if (!res || !res.ok) throw new Error('status ' + (res && res.status));
-        await cacheClean(cache, url, res);
+        return { url, fresh: await cleanBody(res) };
       } catch (err) {
         console.warn('[sw] skip', url, err);
+        return { url };
       }
     }));
+    await storeShell(stores, files);
     await self.skipWaiting();
   })());
 });
@@ -272,12 +350,21 @@ self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     // caches.keys() is origin-wide, not scope-wide — only touch our
     // own generations so another worker on this origin keeps its data.
-    const names = await caches.keys();
-    await Promise.all(
-      names
-        .filter((n) => n.startsWith('streetzim-drive-shell-') && n !== SHELL_CACHE)
-        .map((n) => caches.delete(n))
-    );
+    // Of the earlier ones only the files no newer one has are left.
+    const have = new Set();
+    for (const name of await shellCaches()) {
+      const cache = await caches.open(name);
+      const kept = new Set();
+      for (const url of SHELL_URLS) {
+        const key = shellKey(url);
+        if (!have.has(key) && await cache.match(key)) { have.add(key); kept.add(key); }
+      }
+      if (name === SHELL_CACHE) continue;
+      if (!kept.size) { await caches.delete(name); continue; }
+      for (const req of await cache.keys()) {
+        if (!kept.has(new URL(req.url).pathname)) await cache.delete(req);
+      }
+    }
     await self.clients.claim();
   })());
 });
@@ -362,6 +449,19 @@ self.addEventListener('message', (event) => {
         reply.stats = (r && r.file && r.file.stats) ? r.file.stats : null;
         reply.cache = r ? r.cacheStats : null;
         reply.sw = Object.assign({}, swStats);
+      } else if (msg.type === 'peek') {
+        // What is selected, without opening it: the picker asks before a
+        // link replaces a saved map, and `status` would first reconnect a
+        // streamed one, up to a minute when its server does not answer. A
+        // session-only map has no record, only the worker's selection.
+        let { rec } = await readCurrent();
+        let session = false;
+        if (!rec && selection) ({ rec, session } = await selection);
+        reply.present = !!rec;
+        reply.source = rec ? (rec.url ? 'url' : 'file') : null;
+        reply.name = (rec && rec.name) || null;
+        reply.url = rec && rec.url ? (rec.sourceUrl || rec.url) : null;
+        reply.session = !!session;
       } else if (msg.type === 'clear-zim') {
         const version = ++selectionVersion;
         await commitSelection(version, async () => {
@@ -860,6 +960,98 @@ async function serveFromZim(viewerPath, request, event) {
   }
 }
 
+// A shell file (the picker, the viewer, its scripts) — NETWORK-FIRST.
+// Stale cached HTML/JS was the 2026-04-25 frustration: deploys were live
+// on Firebase but users saw old bundles for an indefinite window because
+// the SW served the cache. Network-first means: when online, you ALWAYS
+// see the current deploy. The cache answers when the network fails — or
+// has not begun to answer after SHELL_WAIT_MS: a phone on hotel Wi-Fi or
+// one bar holds a connection open for minutes, and the app is meant to
+// work without any. The late answer still goes into the cache.
+//
+// A page is a chain of such files (the HTML, then its scripts, then what
+// they load; one page may lead to the next), each with a wait of its own;
+// for a minute after one was overdue the others get SHELL_WAIT_AGAIN_MS,
+// until any answer arrives.
+const SHELL_WAIT_MS = 5000;
+const SHELL_WAIT_AGAIN_MS = 1000;
+let overdueAt = -Infinity;
+// Resolves when a shell request that starts now has waited long enough;
+// `stop` ends the clock.
+function shellDeadline() {
+  let timer;
+  const wait = Date.now() - overdueAt < 60000 ? SHELL_WAIT_AGAIN_MS : SHELL_WAIT_MS;
+  const passed = new Promise((resolve) => {
+    timer = setTimeout(() => { overdueAt = Date.now(); resolve(); }, wait);
+  });
+  return { passed, stop() { clearTimeout(timer); } };
+}
+
+// Pages whose HTML came from a cache (client id → its name). Their scripts
+// and styles come from that cache too, in so far as it has them: the
+// connection may be back by then, and an old page should not run a newer
+// deploy's scripts. This covers a page while it loads; the list is gone
+// once this worker stops or a newer one takes over, and what the page asks
+// for after that is network-first again. A reload is a new client.
+const cachedPages = new Map();
+function pinPage(id, name) {
+  if (!id) return;
+  cachedPages.set(id, name);
+  if (cachedPages.size > 50) cachedPages.delete(cachedPages.keys().next().value);
+}
+
+function shellResponse(event, missing) {
+  const req = event.request;
+  let hit = null;
+  // GET only, here and below: a HEAD answer has no body to keep, and a
+  // cached one would come with a body.
+  const cached = async (only) => {
+    if (req.method === 'GET') hit = await shellMatch(req.url, only).catch(() => null);
+    return hit && hit.res;
+  };
+  // 'no-cache' (not 'no-store'): still revalidates with Firebase on
+  // every load so a deploy is visible immediately, but a 304 lets
+  // the ~1.5 MB of MapLibre JS/CSS come from the HTTP cache instead
+  // of being re-downloaded on every launch.
+  const net = fetch(req, { cache: 'no-cache' });
+  // Keep the SW alive until the cache write lands, and never let a failed
+  // put surface as an unhandled rejection. Registered now, not when the
+  // answer arrives: by then the cached copy may have settled the event,
+  // and an engine refuses waitUntil on a settled one. A viewer file that
+  // some cache has is left to the next install: this one may be of another
+  // deploy than its neighbours.
+  const stored = net.then(async (res) => {
+    overdueAt = -Infinity;
+    if (!res || !res.ok || req.method !== 'GET') return undefined;
+    const key = shellKey(req.url), copy = res.clone();
+    if (VIEWER_URLS.some((url) => shellKey(url) === key) && await shellMatch(key)) {
+      // Or it is all kept for nobody. Not awaited: it settles only when
+      // the page's half is cancelled too.
+      if (copy.body) copy.body.cancel().catch(() => {});
+      return undefined;
+    }
+    const fresh = await cleanBody(copy);
+    return (await caches.open(SHELL_CACHE)).put(key, fresh());
+  }).catch(() => {});
+  try { event.waitUntil(stored); } catch (_) {}
+  const networkFirst = () => {
+    const deadline = shellDeadline();
+    const overdue = deadline.passed.then(() => cached()).then((res) => res || net);
+    overdue.catch(() => {});
+    return Promise.race([net, overdue])
+      .catch(async () => (await cached()) || missing())
+      .finally(deadline.stop);
+  };
+  if (req.mode === 'navigate') {
+    return networkFirst().then((res) => {
+      if (hit && res === hit.res) pinPage(event.resultingClientId, hit.name);
+      return res;
+    });
+  }
+  const from = cachedPages.get(event.clientId);
+  return from ? cached(from).then((res) => res || networkFirst()) : networkFirst();
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   // HEAD is answered like GET without the body, so a probe of a ZIM path
@@ -883,50 +1075,9 @@ self.addEventListener('fetch', (event) => {
     // as the same shell asset as the un-slashed name — strip a
     // single trailing slash before deciding shell vs ZIM data.
     const restNoSlash = rest.endsWith('/') ? rest.slice(0, -1) : rest;
-    // Runtime-cache key without the query string: lookups use
-    // ignoreSearch, so storing `?debug=1` / `?bust=<ts>` variants
-    // separately only accumulated ~370 KB copies of the viewer HTML.
-    const cacheKey = url.origin + url.pathname;
     if ((VIEWER_SHELL_NAMES.has(firstSegment) || SCRIPT_FONT.test(firstSegment)) &&
         !restNoSlash.includes('/')) {
-      // Shell asset — NETWORK-FIRST. Stale cached HTML/JS was the
-      // 2026-04-25 frustration: deploys were live on Firebase but
-      // users saw old bundles for an indefinite window because the
-      // SW served the cache. Network-first means: when online, you
-      // ALWAYS see the current deploy. Cache only kicks in offline.
-      event.respondWith((async () => {
-        try {
-          // 'no-cache' (not 'no-store'): still revalidates with Firebase on
-          // every load so a deploy is visible immediately, but a 304 lets
-          // the ~1.5 MB of MapLibre JS/CSS come from the HTTP cache instead
-          // of being re-downloaded on every launch.
-          const net = await fetch(req, { cache: 'no-cache' });
-          // GET only: caching a HEAD answer would store an empty body
-          // under the key the offline fallback serves.
-          if (net && net.ok && req.method === 'GET') {
-            const copy = net.clone();
-            // Keep the SW alive until the cache write lands, and never
-            // let a failed put surface as an unhandled rejection. The
-            // waitUntil itself is guarded too: if an engine ever refused
-            // it here, the outer catch would otherwise swap this fresh
-            // response for the stale cache.
-            try {
-              event.waitUntil(
-                caches.open(SHELL_CACHE)
-                  .then((c) => cacheClean(c, cacheKey, copy))
-                  .catch(() => {})
-              );
-            } catch (_) {}
-          }
-          return net;
-        } catch (e) {
-          // Offline fallback only. ignoreSearch: the picker forwards
-          // ?debug=1 / ?route=… into /drive/viewer/?… and the shell
-          // was precached without a query string.
-          const cached = await caches.match(req, { ignoreSearch: true });
-          return cached || notFound(rest);
-        }
-      })());
+      event.respondWith(shellResponse(event, () => notFound(rest)));
       return;
     }
     // Data path — serve from ZIM.
@@ -940,36 +1091,22 @@ self.addEventListener('fetch', (event) => {
   }
 
   // build-info.js must never be cached — it's the "am I on the fresh
-  // deploy?" indicator. Network-first, no cache.
+  // deploy?" indicator. Network-first, no cache; no answer in time counts
+  // as offline (a page is not "loaded" while this script is on its way).
   if (url.pathname === '/drive/build-info.js') {
-    event.respondWith(fetch(req, { cache: 'no-store' }).catch(() =>
+    const deadline = shellDeadline();
+    event.respondWith(Promise.race([
+      fetch(req, { cache: 'no-store' }),
+      deadline.passed.then(() => { throw new Error('no answer'); })
+    ]).catch(() =>
       new Response('/* offline */', {
         status: 200,
         headers: { 'Content-Type': 'text/javascript' }
       })
-    ));
+    ).finally(deadline.stop));
     return;
   }
 
-  // Picker page + shell — NETWORK-FIRST too. Same reason as the
-  // viewer above: when online, always reflect the current deploy.
-  event.respondWith((async () => {
-    try {
-      const net = await fetch(req, { cache: 'no-cache' });
-      if (net && net.ok && req.method === 'GET') {
-        const copy = net.clone();
-        try {
-          event.waitUntil(
-            caches.open(SHELL_CACHE)
-              .then((c) => cacheClean(c, url.origin + url.pathname, copy))
-              .catch(() => {})
-          );
-        } catch (_) {}
-      }
-      return net;
-    } catch (e) {
-      const cached = await caches.match(req, { ignoreSearch: true });
-      return cached || notFound(url.pathname);
-    }
-  })());
+  // Picker page + shell, the same way.
+  event.respondWith(shellResponse(event, () => notFound(url.pathname)));
 });

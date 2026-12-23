@@ -173,6 +173,7 @@
       const MB = 1048576;
       this.clusterCache = new LRU(8, (lowMem ? 32 : 64) * MB,   // clusterNum → {data, extended}
                                   (c) => c.data.byteLength);
+      this.clusterLoads = new Map();        // clusterNum → Promise of the load in flight
       this.blobCache = new LRU(512, (lowMem ? 16 : 32) * MB,    // "c:b" → Uint8Array
                                (u) => u.byteLength);
       this.entryCache = new LRU(1024);      // "ns/url"   → {mime, cluster, blob}
@@ -264,26 +265,40 @@
     // 675 KB); it only breaks a page when something it fetches lands in
     // that last cluster, as category-index/manifest.json did.
     async _clusterEnd(start) {
-      if (!this._sortedClusterOffsets) {
-        const n = this.header.clusterCount;
-        const buf = await this._readRange(this.header.clusterPtrPos, n * 8);
-        const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-        const offs = new Array(n);
-        for (let i = 0; i < n; i++) offs[i] = u64(v, i * 8);
-        for (const after of [this.header.urlPtrPos, this.header.titlePtrPos,
-                             this.header.clusterPtrPos, this.header.mimeListPos]) {
-          if (after) offs.push(after);
-        }
-        offs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-        this._sortedClusterOffsets = offs;
-      }
-      const offs = this._sortedClusterOffsets;
+      const offs = await this._clusterBoundaries();
       let lo = 0, hi = offs.length;
       while (lo < hi) {                      // first boundary > start
         const mid = (lo + hi) >> 1;
         if (offs[mid] > start) hi = mid; else lo = mid + 1;
       }
       return lo < offs.length ? offs[lo] : this.header.checksumPos;
+    }
+
+    // The sorted table is kept as a promise: the first screenful of tiles
+    // asks for it all at once, and each one used to read and sort the
+    // whole pointer list (82,000 clusters on the largest maps) for itself.
+    // A failed read is forgotten, so the next caller tries again.
+    _clusterBoundaries() {
+      if (!this._sortedClusterOffsets) {
+        const p = this._readClusterBoundaries();
+        this._sortedClusterOffsets = p;
+        p.catch(() => { if (this._sortedClusterOffsets === p) this._sortedClusterOffsets = null; });
+      }
+      return this._sortedClusterOffsets;
+    }
+
+    async _readClusterBoundaries() {
+      const n = this.header.clusterCount;
+      const buf = await this._readRange(this.header.clusterPtrPos, n * 8);
+      const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      const offs = new Array(n);
+      for (let i = 0; i < n; i++) offs[i] = u64(v, i * 8);
+      for (const after of [this.header.urlPtrPos, this.header.titlePtrPos,
+                           this.header.clusterPtrPos, this.header.mimeListPos]) {
+        if (after) offs.push(after);
+      }
+      offs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      return offs;
     }
 
     async _readClusterPointer(idx) {
@@ -418,10 +433,23 @@
       return info;
     }
 
-    async _loadCluster(clusterNum) {
+    // A decoded cluster, from the cache or from the one load of it that is
+    // running. MapLibre asks for a dozen tiles at once and neighbours share
+    // a cluster, so without the sharing each of them read and decoded the
+    // same cluster again. Only a load in flight is shared: it leaves the
+    // map when it settles, so a failure is never handed to a later caller.
+    _loadCluster(clusterNum) {
       const cached = this.clusterCache.get(clusterNum);
-      if (cached) return cached;
+      if (cached) return Promise.resolve(cached);
+      const running = this.clusterLoads.get(clusterNum);
+      if (running) return running;
+      const p = this._decodeCluster(clusterNum)
+        .finally(() => { this.clusterLoads.delete(clusterNum); });
+      this.clusterLoads.set(clusterNum, p);
+      return p;
+    }
 
+    async _decodeCluster(clusterNum) {
       const start = await this._readClusterPointer(clusterNum);
       // A cluster's length is "up to wherever the next cluster STARTS IN
       // THE FILE" — which is not necessarily clusterPtr[n+1]. The ZIM
@@ -710,6 +738,28 @@
   // The server must answer `Range: bytes=a-b` with a 206 (a 200 means it
   // is about to stream the whole file, which is refused before the body
   // is read) and, cross-origin, send CORS headers exposing Content-Range.
+  //
+  // Every wait is bounded: a phone that changes networks, or a proxy whose
+  // upstream hangs, leaves a connection that neither answers nor fails.
+  // Reads in flight are shared, so one such connection used to hold every
+  // later read of the same block for as long as the browser kept the
+  // socket. What is timed is the SOURCE's silence, not one request's: a
+  // dozen reads share one link, the browser queues all but six of them
+  // (HTTP/1.1) or the server sends them largely one after another
+  // (HTTP/2), and on a slow phone the last waits minutes for its turn
+  // while the others download. So a wait ends after STALL_MS in which
+  // nothing at all arrived. A connection that died among live ones is
+  // given up after DEAD_MS without a byte of its own; twice that stays
+  // within the 5 minutes browsers let a worker's event run. No caller can
+  // cancel a read: the only abort is this clock on the shared request
+  // itself, and it ends in an ordinary retryable failure.
+  const STALL_MS = 30000;
+  const DEAD_MS = 140000;
+  // A body handed on unread (openRange) arrives out of the source's sight.
+  // It counts as traffic for as long as it takes at 100 KB/s, but not for
+  // more than two STALL_MS: it may be over sooner, and the network dead.
+  const SLOW_LINK = 100;                // bytes per ms
+  const now = () => (typeof performance === 'object' ? performance : Date).now();
   class HttpRangeSource {
     constructor(url, opts) {
       opts = opts || {};
@@ -724,6 +774,9 @@
       this.blocks = new LRU(opts.maxBlocks || 256);   // block index → Uint8Array
       this.inflight = new Map();          // block index → Promise<Uint8Array>
       this.stats = { requests: 0, bytes: 0 };
+      this.stallMs = opts.stallMs || STALL_MS;   // longest silence of the whole source
+      this.deadMs = opts.deadMs || DEAD_MS;      // longest silence of one request while others arrive
+      this.aliveAt = -Infinity;                  // when anything last arrived, from any request
       this.etag = null;
       this.lastModified = null;
       this.sourceChanged = null;
@@ -736,7 +789,7 @@
       const cr = parseContentRange(res.headers.get('Content-Range'));
       this.etag = res.headers.get('ETag');
       this.lastModified = res.headers.get('Last-Modified');
-      const buf = new Uint8Array(await readBody(res));
+      const buf = new Uint8Array(await readBody(res, this.blockSize, this));
       this.size = (cr && cr.total > 0) ? cr.total : await this._sizeFromHead();
       if (!(this.size > 0)) {
         throw new Error('HttpRangeSource: could not determine the file size ' +
@@ -751,12 +804,17 @@
     }
 
     // A verified 206 for exactly these bytes (inclusive), body unread —
-    // for handing a big blob's stream straight on to a Response.
+    // for handing a big blob's stream straight on to a Response. Only the
+    // wait for the headers is bounded; the body is the page's to read.
     openRange(start, end) {
       if (start < 0 || end >= this.size || end < start) {
         return Promise.reject(new Error('HttpRangeSource: out-of-range ' + start + '-' + end + ' of ' + this.size));
       }
-      return this._fetch(start, end);
+      return this._fetch(start, end).then((res) => {
+        // It takes its share of the link from here on, out of sight.
+        this.aliveAt = Math.max(this.aliveAt, now() + Math.min(2 * this.stallMs, (end - start + 1) / SLOW_LINK));
+        return res;
+      });
     }
 
     // Blob.prototype.slice look-alike; only .arrayBuffer() is provided.
@@ -803,7 +861,7 @@
       const running = this.inflight.get(key);
       if (running) return running;
       const p = this._fetch(offset, offset + length - 1)
-        .then(readBody)
+        .then((res) => readBody(res, length, this))
         .then((buf) => {
           if (buf.byteLength !== length) {
             throw new Error('HttpRangeSource: short read (' + buf.byteLength +
@@ -824,7 +882,7 @@
       const start = i * this.blockSize;
       const end = Math.min(start + this.blockSize, this.size) - 1;
       const p = this._fetch(start, end)
-        .then(readBody)
+        .then((res) => readBody(res, end - start + 1, this))
         .then((buf) => {
           const u8 = new Uint8Array(buf);
           if (u8.byteLength !== end - start + 1) {
@@ -839,15 +897,50 @@
       return p;
     }
 
+    // `p`, the headers of a request or its next chunk, unless it is overdue
+    // (see STALL_MS): then `drop` lets go of the connection.
+    _arrival(p, what, drop) {
+      const since = now();
+      return new Promise((resolve, reject) => {
+        let timer = null;
+        const check = () => {
+          const t = now();
+          const left = Math.min(Math.max(since, this.aliveAt) + this.stallMs, since + this.deadMs) - t;
+          if (left > 0) { timer = setTimeout(check, left); return; }
+          const err = new Error('HttpRangeSource: ' + what + ' for ' + Math.round((t - since) / 1000) + ' s');
+          err.stalled = true;
+          reject(err);
+          drop();
+        };
+        timer = setTimeout(check, this.stallMs);
+        p.then((got) => {
+          clearTimeout(timer);
+          this.aliveAt = Math.max(this.aliveAt, now());
+          resolve(got);
+        }, (err) => { clearTimeout(timer); reject(err); });
+      });
+    }
+
+    // One request, up to its headers.
+    _request(url, init) {
+      const ac = new AbortController();
+      return this._arrival(fetch(url, Object.assign({ signal: ac.signal }, init)),
+                           'no answer', () => ac.abort());
+    }
+
     // One ranged GET, retried on network errors and 5xx (not 429) — five
     // attempts over ~8 s (0.5, 1, 2, 4 s plus jitter), long enough for a
     // phone to come out of a tunnel, short enough not to hang a tile slot
-    // for a server that is really down. Resolves with a verified 206
-    // whose body has not been read yet; the error thrown after the last
-    // attempt carries the last HTTP status as `.status`.
+    // for a server that is really down. A second attempt that ends overdue
+    // is the last (a minute in all when the source is silent, under 5
+    // when only this request is), and so is a third 200.
+    // Resolves with a verified 206 whose body has not been read yet; the
+    // error thrown after the last attempt carries the last HTTP status as
+    // `.status`.
     async _fetch(start, end) {
       const want = end - start + 1;
       let lastErr = null;
+      let stalls = 0, unranged = 0;
       for (let attempt = 0; attempt < 5; attempt++) {
         if (attempt) {
           const wait = 500 * Math.pow(2, attempt - 1) + Math.random() * 300;
@@ -862,12 +955,16 @@
           // Firebase Hosting is not documented to forward Range to a
           // function. Static servers ignore the query.
           const sep = this.url.indexOf('?') < 0 ? '?' : '&';
-          res = await fetch(this.url + sep + 'bytes=' + start + '-' + end, {
+          const init = {
             headers: { Range: 'bytes=' + start + '-' + end },
             credentials: 'omit'
-          });
+          };
+          // Not the 200 again from the browser's HTTP cache.
+          if (unranged) init.cache = 'reload';
+          res = await this._request(this.url + sep + 'bytes=' + start + '-' + end, init);
         } catch (err) {
-          lastErr = err;                  // network error, CORS failure
+          lastErr = err;                  // network error, CORS failure, no answer
+          if (err && err.stalled && ++stalls >= 2) break;
           continue;
         }
         this.stats.requests++;
@@ -905,8 +1002,13 @@
         }
         discardBody(res);
         if (res.status === 200) {
-          throw new Error('HttpRangeSource: server ignores Range requests ' +
+          // Never read: it is the whole file. A plain server that cannot do
+          // ranges answers so every time; archive.org's servers do it now
+          // and then, and a proxy in between passes that on, so ask again.
+          lastErr = new Error('HttpRangeSource: server ignores Range requests ' +
             '(200 for bytes=' + start + '-' + end + ') — refusing to stream the whole file');
+          if (++unranged >= 3) break;
+          continue;
         }
         if (res.status >= 500) {
           lastErr = new Error('HTTP ' + res.status + ' from ' + this.url);
@@ -937,7 +1039,7 @@
     // always readable.
     async _sizeFromHead() {
       try {
-        const res = await fetch(this.url, { method: 'HEAD', credentials: 'omit' });
+        const res = await this._request(this.url, { method: 'HEAD', credentials: 'omit' });
         this.stats.requests++;
         const cl = parseInt(res.headers.get('Content-Length') || '', 10);
         return (res.ok && cl > 0) ? cl : 0;
@@ -947,21 +1049,41 @@
     }
   }
 
-  // The body of a verified 206. A connection that dies after the headers
-  // rejects here with a bare TypeError; that is the network's doing, not
-  // the file's, and is marked as such so the worker answers 503 rather
-  // than "ZIM error" (which the viewer treats as a broken map).
-  function readBody(res) {
-    return res.arrayBuffer().catch((err) => {
+  // The body of a verified 206, at most `want` bytes (a range past EOF is
+  // answered short), as an ArrayBuffer. A connection that dies after the
+  // headers rejects here with a bare TypeError, and one whose next chunk is
+  // overdue is cancelled; that is the network's doing, not the file's, and
+  // is marked as such so the worker answers 503 rather than "ZIM error"
+  // (which the viewer treats as a broken map). A slow download is not a
+  // stalled one, and neither is one waiting while its neighbours download.
+  async function readBody(res, want, source) {
+    try {
+      if (!res.body || typeof res.body.getReader !== 'function') return await res.arrayBuffer();
+      const reader = res.body.getReader();
+      const out = new Uint8Array(want);
+      let have = 0;
+      for (;;) {
+        const { done, value } = await source._arrival(reader.read(), 'the download stopped',
+          () => { reader.cancel().catch(() => {}); });
+        if (done) break;
+        if (have + value.byteLength > want) {
+          reader.cancel().catch(() => {});
+          throw new Error('HttpRangeSource: more than the ' + want + ' bytes asked for');
+        }
+        out.set(value, have);
+        have += value.byteLength;
+      }
+      return have === want ? out.buffer : out.buffer.slice(0, have);
+    } catch (err) {
       const e = (err instanceof Error) ? err : new Error(String(err));
       e.upstream = true;
       throw e;
-    });
+    }
   }
 
   function discardBody(res) {
     try {
-      if (res.body && typeof res.body.cancel === 'function') res.body.cancel();
+      if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(() => {});
     } catch (e) {}
   }
 

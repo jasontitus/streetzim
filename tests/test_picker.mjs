@@ -6,6 +6,11 @@
 //     page moves on to the viewer;
 //   - a pick bigger than the free quota opens without a durable copy;
 //   - ?zim= does not auto-stream under Data Saver, but Stream still does;
+//   - ?zim= never replaces a map picked from the device by itself: the same
+//     file is opened (also with another viewer's code or a browser's "(1)"
+//     in its name), another waits for Stream (a streamed map is replaced);
+//   - a saved stream whose server does not answer: its name and Remove are
+//     there at once;
 //   - an installed (standalone) launch forwards to the viewer when a ZIM
 //     is loaded, and ?picker=1 keeps the picker;
 //   - the viewer's "could not open" bounce reason is shown once.
@@ -13,6 +18,7 @@
 //   node tests/test_picker.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -60,6 +66,7 @@ async function main() {
   fs.writeFileSync(path.join(siteDir, 'drive', 'preview-config.js'), 'window.STREETZIM_PREVIEW_PROXY = "";\n');
   const zimPath = path.join(siteDir, 'synthetic.zim');
   fs.writeFileSync(zimPath, zim);
+  fs.writeFileSync(path.join(siteDir, 'other.zim'), zim);
   const notMapPath = path.join(siteDir, 'notmap.zim');
   fs.writeFileSync(notMapPath, notMap);
   // A server left behind by an earlier run would answer with stale files.
@@ -189,6 +196,117 @@ async function main() {
       await page.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 15000 });
       r = await ask(page, { type: 'status' });
       assert.equal(r.source, 'url');
+    });
+
+    const titled = (page, re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status-title')?.textContent || ''), { timeout: 30000 }, re.source)
+      .catch(async (e) => { throw new Error(e.message + ' — ' + page.url() + ' ' + JSON.stringify(await status(page).catch(() => null))); });
+    const inViewer = async (page) => {
+      await page.waitForFunction(() => location.pathname === '/drive/viewer/', { timeout: 30000 });
+      await page.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 15000 });
+    };
+    const link = (name) => '?zim=' + encodeURIComponent(origin + '/' + name);
+
+    await scenario('?zim= with a saved map: another file waits for Stream, the same one just opens', noFsAccess, async (page) => {
+      await ready(page);
+      await pick(page);
+      await titled(page, /^ZIM loaded$/);
+      await inViewer(page);
+      await page.goto(origin + '/drive/' + link('other.zim'), { waitUntil: 'domcontentloaded' });
+      await titled(page, /^Replace the map/);
+      const st = await status(page);
+      assert.match(st.msg, /other\.zim.*removes your saved copy of synthetic\.zim.*Open viewer/);
+      assert.equal(await page.$eval('#status-card', (c) => c.getAttribute('aria-live')), 'polite', 'the question is read out');
+      await new Promise((r) => setTimeout(r, 1200));
+      assert.equal(await page.evaluate(() => location.pathname), '/drive/');
+      let r = await ask(page, { type: 'status' });
+      assert.deepEqual([r.name, r.source, r.loaded], ['synthetic.zim', 'file', true]);
+      await page.goto(origin + '/drive/' + link('synthetic.zim'), { waitUntil: 'domcontentloaded' });
+      await inViewer(page);
+      r = await ask(page, { type: 'status' });
+      assert.deepEqual([r.name, r.source, r.loaded], ['synthetic.zim', 'file', true], 'the saved copy, not a stream');
+      await page.goto(origin + '/drive/' + link('other.zim'), { waitUntil: 'domcontentloaded' });
+      await titled(page, /^Replace the map/);
+      await page.click('#url-form button[type=submit]');
+      await inViewer(page);
+      r = await ask(page, { type: 'status' });
+      assert.deepEqual([r.name, r.source], ['other.zim', 'url']);
+      // A streamed map is only a URL: the next link replaces it unasked.
+      await page.goto(origin + '/drive/' + link('synthetic.zim'), { waitUntil: 'domcontentloaded' });
+      await inViewer(page);
+      r = await ask(page, { type: 'status' });
+      assert.deepEqual([r.name, r.source], ['synthetic.zim', 'url']);
+    });
+
+    await scenario('?zim= of the same map with another viewer, or downloaded twice, opens the saved copy', noFsAccess, async (page) => {
+      await ready(page);
+      const saved = path.join(siteDir, 'osm-x-2026-10-26.v0a1b2c3d (1).zim');
+      fs.writeFileSync(saved, zim);
+      await pick(page, saved);
+      await titled(page, /^ZIM loaded$/);
+      await inViewer(page);
+      for (const name of ['osm-x-2026-10-26.vdeadbeef.zim', 'osm-x-2026-10-26.zim']) {
+        await page.goto(origin + '/drive/' + link(name), { waitUntil: 'domcontentloaded' });
+        await inViewer(page);
+        assert.equal((await ask(page, { type: 'status' })).source, 'file');
+      }
+      await page.goto(origin + '/drive/' + link('osm-x-2026-10-27.zim'), { waitUntil: 'domcontentloaded' });
+      await titled(page, /^Replace the map/);
+    });
+
+    await scenario('a saved stream whose server is silent: named and removable at once', noFsAccess, async (page) => {
+      let silent = false;
+      const far = http.createServer((req, res) => {
+        const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Range', 'Access-Control-Expose-Headers': 'Content-Range' };
+        if (silent) return;
+        if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+        const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
+        const b = Math.min(+m[2], zim.length - 1);
+        res.writeHead(206, { ...cors, 'Content-Range': `bytes ${m[1]}-${b}/${zim.length}`, 'Content-Length': b - m[1] + 1 });
+        res.end(zim.subarray(+m[1], b + 1));
+      });
+      await new Promise((r) => far.listen(0, '127.0.0.1', r));
+      try {
+        await ready(page, '?picker=1');
+        const set = await ask(page, { type: 'set-zim', url: `http://127.0.0.1:${far.address().port}/far.zim`, name: 'far.zim' });
+        assert.ok(set.ok, JSON.stringify(set));
+        silent = true;
+        const cdp = await page.createCDPSession();           // a new worker has to open it again
+        await cdp.send('ServiceWorker.enable');
+        await cdp.send('ServiceWorker.stopAllWorkers');
+        page.on('dialog', (d) => d.accept());
+        await page.goto(origin + '/drive/?picker=1', { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => /^Connecting/.test(document.getElementById('status-title').textContent) &&
+          !document.getElementById('clear-btn').disabled, { timeout: 8000 })
+          .catch(async () => { throw new Error('after 8 s: ' + JSON.stringify(await status(page))); });
+        assert.match((await status(page)).msg, /far\.zim/);
+        assert.equal(await page.$eval('#clear-btn', (b) => b.style.display), '');
+        assert.equal(await page.$eval('#pick-btn', (b) => b.disabled), false);
+        await page.click('#clear-btn');
+        await titled(page, /^No ZIM loaded$/);
+        far.closeAllConnections();                           // the first check ends now, and late
+        far.close();
+        await new Promise((r) => setTimeout(r, 12000));
+        assert.equal((await status(page)).title, 'No ZIM loaded');
+        assert.equal((await ask(page, { type: 'peek' })).present, false);
+      } finally { far.closeAllConnections(); far.close(); }
+    });
+
+    await scenario('?zim= with a map open for the session, or a link that cannot be streamed, keeps it', noFsAccess + `
+      Object.defineProperty(navigator, 'storage', { value: {
+        estimate: () => Promise.resolve({ quota: 4096, usage: 1024 }), persist: () => Promise.resolve(false) } });`, async (page) => {
+      await ready(page);
+      await pick(page);
+      await titled(page, /^Map open \(not saved\)$/);
+      assert.match((await status(page)).msg, /switching to another app .* can close it/);
+      await inViewer(page);
+      await page.goto(origin + '/drive/' + link('other.zim'), { waitUntil: 'domcontentloaded' });
+      await titled(page, /^Replace the map/);
+      assert.match((await status(page)).msg, /have synthetic\.zim open from your device/);
+      await page.goto(origin + '/drive/?zim=' + encodeURIComponent('https://elsewhere.test/a.zim'), { waitUntil: 'domcontentloaded' });
+      await titled(page, /^Can't stream that$/);
+      const r = await ask(page, { type: 'status' });
+      assert.deepEqual([r.name, r.session, r.loaded], ['synthetic.zim', true, true]);
+      assert.equal(await page.$eval('#open-btn', (b) => b.style.display), '');
     });
 
     await scenario('standalone launch forwards to a loaded map; ?picker=1 stays',

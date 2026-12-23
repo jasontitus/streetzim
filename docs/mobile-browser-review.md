@@ -314,11 +314,13 @@ Measured on the rendered viewer:
   `QuotaExceededError` surfaced on the Find page.
 - Service worker: redirected responses rebuilt before caching,
   `updateViaCache: 'none'`, absolute scope, clean-URL aliases,
-  network-first shell, validate-before-persist, non-memoised failed
+  network-first shell (the cached copy after 5 s without an answer),
+  validate-before-persist, non-memoised failed
   opens, quiet optional probes.
 - Reader: blob copies instead of subarrays so cached tiles don't pin
   clusters, piecemeal raw-cluster reads and in-flight dedupe on the
-  streaming path, the `_clusterEnd` fixes; 206 verified, 200 refused.
+  streaming path (whole compressed clusters too), the `_clusterEnd`
+  fixes; 206 verified, 200 refused.
 - Memory discipline elsewhere: streaming per-chunk search filtering,
   byte-budgeted geo-shard cache cleared on `pagehide`, sparse-state A*,
   `compact()` after routes, `deviceMemory` fallbacks, worker-crash
@@ -386,7 +388,11 @@ washington-dc fixture and the 11.3 GB east-coast-us 2026-09-16 file.
   byte count; the range source retries five times over ~8 s and tile
   fetches back off for ~7.5 s; a tile source is reloaded on `online`;
   the shell precache revalidates scripts (`no-cache`) instead of
-  re-downloading them.
+  re-downloading them. A shell file an update could not fetch, or not
+  store because the storage is full, stays available from the previous
+  generation's cache (the viewer's page and scripts together), so a deploy
+  met on a bad connection or a full phone does not end offline use, and the
+  update installs all the same.
 - **§A6** — `backdrop-filter` dropped on coarse pointers.
 - **§B1, §C — layout.** `--top-inset` / `--safe-bottom` on every top- and
   bottom-anchored element and on MapLibre's control corners; "Sources"

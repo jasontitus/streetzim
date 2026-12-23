@@ -157,18 +157,40 @@ look-alike — it has `size` and `slice(a, b).arrayBuffer()`, which is all
   clusters must be fetched whole because the frame decodes from its
   start; that is one 0.7–2 MB request per cluster and then every blob
   in it is free.
-- A server that answers a `Range` request with `200` is refused before
-  its body is read — exactly what `archive.org/cors/` would otherwise
-  have done to a 28 GB Canada file.
+- **A cluster in flight is shared.** Neighbouring tiles sit in one
+  cluster and MapLibre asks for a dozen at once; they wait for one
+  download and one decode instead of each doing its own.
+- A `200` to a `Range` request is never read — it is the whole file,
+  exactly what `archive.org/cors/` would otherwise have done to a 28 GB
+  Canada file. archive.org's own servers send one now and then, so the
+  range is asked for twice more (past the browser's cache) before the
+  read fails as an upstream error. The proxy turns such a `200` into a
+  `503` itself, never cached; proxies deployed before that pass it on.
 - Transient failures (network errors, `5xx`) are retried: five attempts
   over ~8 s. A `429` (the proxy's daily quota) is not retried; it fails
   at once as an upstream error.
+- **No wait is open-ended.** When nothing at all has arrived from the
+  source for 30 s, a request still without an answer is dropped and asked
+  once more, and a body that stopped is given up as an upstream error. The
+  clock is the source's, not the request's: a dozen reads share one link,
+  and on a slow one the last waits minutes for its turn while the others
+  download. One connection that is dead while others are alive is given up
+  after 140 s, and so is the second attempt: under 5 minutes in all. A
+  large file handed to the page unread arrives out of the source's sight;
+  it counts as traffic for as long as it takes at 100 KB/s, for a minute at
+  most. Reads in flight are shared, so without a limit one dead connection
+  held every later read of its block.
 
 `web/drive/sw.js` stores `{url, sourceUrl, name}` instead of `{blob}`
 when the picker sends a URL, builds the reader on an `HttpRangeSource`,
 and answers its `status` message with `source: 'url'`, the archive.org
 URL, the size and the request tally. The picker (`web/drive/index.html`)
-resolves `?zim=` and the URL box onto the proxy; the viewer
+resolves `?zim=` and the URL box onto the proxy. A `?zim=` link does not
+push out a map picked from the device: when that map is the file the link
+names it is opened, and any other link is filled in and waits for Stream,
+with a line saying which map goes (`peek` asks the worker what is selected
+without opening it). A streamed map is only a URL and is replaced unasked.
+The viewer
 (`resources/viewer/src/index/020-body-markup.html`, built into
 `index.html`) asks the SW on `/drive/viewer/` and shows
 the banner when the source is a URL. Inside Kiwix there is no such
@@ -367,7 +389,8 @@ requests.
   tens of MB and long spinners for cross-country routes.
 - archive.org occasionally serves `5xx` under load; the source retries
   five times over ~8 s. A failed open shows on the picker as "Failed to
-  open ZIM from archive.org"; once the viewer is up, a failing source
+  open ZIM from archive.org" (after a minute when nothing answers at
+  all); once the viewer is up, a failing source
   turns into a 503 with `X-Streetzim-Upstream` from the worker, a note
   in the banner (including the proxy's 429 daily limit) and, if the map
   itself cannot start, a "not answering" line with Try again.

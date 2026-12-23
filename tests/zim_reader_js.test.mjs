@@ -360,5 +360,46 @@ await ok('a far boundary: the first read is bounded, and a long frame is read on
   assert.strictEqual(blob.length, 5 * MiB + 12345);
 });
 
+// ---- concurrent reads of one cluster ----
+// MapLibre asks for a dozen tiles at once, and neighbouring tiles share a
+// cluster: each request used to read and decode it again.
+async function countingDecodes(fn) {
+  const real = ZSELF.fzstd.decompress;
+  let n = 0;
+  ZSELF.fzstd.decompress = (...a) => { n++; return real(...a); };
+  try { await fn(() => n); } finally { ZSELF.fzstd.decompress = real; }
+}
+
+await ok('reads of one cluster at once share one load, and one read of the pointer list', async () => {
+  const many = Array.from({ length: 20 }, (_, i) => Buffer.from('tile ' + i));
+  for (const http of [false, true]) {
+    await countingDecodes(async (decodes) => {
+      const m = await mergedLike([zstdFrame(payloadOf(many))], { gap: 0, http });
+      let lists = 0;
+      const read = m.r._readRange.bind(m.r);
+      m.r._readRange = (off, len, exact) => { if (off === m.r.header.clusterPtrPos && len === 16) lists++; return read(off, len, exact); };
+      sameBlobs(await Promise.all(many.map((_, i) => m.r._readBlob(0, i))), many);
+      assert.strictEqual(decodes(), 1, `${decodes()} decodes`);
+      assert.strictEqual(lists, 1, `the pointer list was read ${lists} times`);
+      assert.strictEqual(m.r.clusterLoads.size, 0, 'a settled load is forgotten');
+    });
+  }
+});
+
+await ok('a failed load is shared by those waiting and forgotten: the next read tries again', async () => {
+  const m = await mergedLike([zstdFrame(payloadOf(BLOBS))], { gap: 0 });
+  const read = m.r._readRange.bind(m.r);
+  let failing = true, failed = 0;
+  m.r._readRange = async (off, len, exact) => {
+    if (failing && (off === m.r.header.clusterPtrPos && len === 16)) { failed++; throw new Error('blip'); }
+    return read(off, len, exact);
+  };
+  const got = await Promise.allSettled([m.r._readBlob(0, 0), m.r._readBlob(0, 1), m.r._readBlob(0, 2)]);
+  assert.ok(got.every((g) => g.status === 'rejected' && /blip/.test(g.reason.message)));
+  assert.strictEqual(failed, 1, `${failed} reads failed for one cluster`);
+  failing = false;
+  sameBlobs(await blobsOf(m.r, 0, 3), BLOBS);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exitCode = 1;

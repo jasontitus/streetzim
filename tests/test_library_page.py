@@ -46,6 +46,8 @@ def shown(tmp_path_factory: pytest.TempPathFactory) -> dict:
     versions = {rid: [{"lang": "de", "label": "Deutsch", "size": 1_500_000_000,
                        "webseed": f"https://merged.invalid/merged/{rid}/de/0b8fad05-13d1-5ed9-9cca-b7930cf38270/osm_de_{rid}.zim"}]
                 for rid in ("greece", "iceland")}
+    for lang, label in (("ha", "Hausa"), ("no", "Norsk")):
+        versions["greece"].append({**versions["greece"][0], "lang": lang, "label": label})
     for rid in ("taipei", "hawaii"):                  # today's viewer, from the build worker
         library[rid]["fallback"] = f"/fallback/osm-{rid}.zim"
         library[rid]["download"] = (f"https://merged.invalid/merged/{rid}-viewer/en/0b8fad05-13d1-5ed9-9cca-b7930cf38270/"
@@ -105,6 +107,11 @@ def test_all_languages_survives_the_address(shown):
     la = shown["lang-all"]
     assert la["first"]["values"]["lang"] == "" and la["first"]["values"]["country"] == "Japan", la["first"]["values"]
     assert "Japan" in la["first"]["titles"] and "lang=all" in la["after"]["hash"], la["after"]["hash"]
+
+
+def test_the_browser_language_is_read_whole_and_by_the_catalogs_name(shown):
+    assert shown["hawaiian"]["values"]["lang"] == "en", shown["hawaiian"]["values"]      # haw, not Hausa (ha)
+    assert shown["norwegian"]["values"]["lang"] == "no", shown["norwegian"]["values"]    # a browser says nb
 
 
 def test_a_language_says_how_many_maps_it_hides(shown):

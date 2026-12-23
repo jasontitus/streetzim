@@ -374,6 +374,16 @@ main { max-width: 1160px; margin: 0 auto; padding: 18px 20px 40px; }
               .sort(function (a, b) { return a[1].localeCompare(b[1]); });
   }
 
+  // The browser's language in the catalog's codes: the whole first part of
+  // the tag (haw is Hawaiian, not ha, Hausa), and the names a few browsers
+  // use for a language listed under another (Norwegian nb or nn, Filipino
+  // fil; as in web/build/builder.js).
+  var LANG_ALIAS = { nb: 'no', nn: 'no', fil: 'tl', gsw: 'de' };
+  function browserLang(langs) {
+    var code = (navigator.language || 'en').split('-')[0].toLowerCase();
+    return langs.some(function (l) { return l[0] === code; }) ? code : LANG_ALIAS[code] || code;
+  }
+
   // One small file holds every map and its language versions.
   fetch('catalog.json').then(function (r) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -383,7 +393,7 @@ main { max-width: 1160px; margin: 0 auto; padding: 18px 20px 40px; }
     state.countries = doc.countries || {};
     state.regions = doc.regions || {};
     var langs = languages(), h = readHash();
-    var want = h.lang === 'all' ? '' : h.lang !== undefined ? h.lang : (navigator.language || 'en').slice(0, 2).toLowerCase();
+    var want = h.lang === 'all' ? '' : h.lang !== undefined ? h.lang : browserLang(langs);
     if (want && !langs.some(function (l) { return l[0] === want; })) want = 'en';     // '' is every language
     options($('f-lang'), 'All languages', langs, want);
     ['continent', 'region', 'country'].forEach(function (k) {

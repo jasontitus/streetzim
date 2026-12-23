@@ -105,7 +105,9 @@
 <h1>StreetZim</h1>
 <p>Offline maps — pick a <code>.zim</code> file you've downloaded and the viewer will render it with zero network needed.</p>
 
-<div class="card" id="status-card">
+<!-- Everything the page has to say lands here (progress, errors, what to
+     press next): read out by a screen reader, title and text together. -->
+<div class="card" id="status-card" role="status" aria-live="polite" aria-atomic="true">
   <div class="row">
     <span id="status-dot" class="dot"></span>
     <strong id="status-title">Checking…</strong>
@@ -183,8 +185,12 @@
   // minutes) a second pick, Stream or Remove would start a parallel
   // write or delete the record under it.
   let busy = false;
+  // Counts status checks and actions: a check that ends after a newer one,
+  // or after the user has begun something else, has nothing left to say.
+  let statusSeq = 0;
   function setBusy(on) {
     busy = on;
+    if (on) statusSeq++;
     pickBtn.disabled = on;
     clearBtn.disabled = on;
     const streamBtn = urlForm.querySelector('button[type=submit]');
@@ -282,8 +288,10 @@
       // set-zim on very large ZIMs (Canada at 28 GB, world hypotheticals)
       // can take >30 s for the SW to clone the Blob reference, write
       // it to IDB, open the ZimReader, and parse the header. For the
-      // small messages (status, clear-zim) 30 s is plenty.
-      const TIMEOUT = (msg && msg.type === 'set-zim') ? 600000 : 30000;
+      // small messages (peek, clear-zim) 30 s is plenty. `status` opens the
+      // saved map, and a streamed one's server is given a minute to answer
+      // and more to send (zim-reader.js STALL_MS).
+      const TIMEOUT = { 'set-zim': 600000, status: 180000 }[msg && msg.type] || 30000;
       const t = setTimeout(() => reject(new Error(
         'SW message timeout (' + (TIMEOUT/1000) + 's, type=' + (msg && msg.type) + ')'
       )), TIMEOUT);
@@ -292,11 +300,30 @@
     });
   }
 
+  // Resolves with the worker's status, or null when it was overtaken (or
+  // failed). `known`: called as soon as the map's name is, if opening it
+  // takes the network; the page is usable from then on.
   async function refreshStatus(opts) {
     // quiet: sync the buttons but leave the current (error) message up.
-    const show = (opts && opts.quiet) ? function() {} : setStatus;
+    const quiet = !!(opts && opts.quiet);
+    const show = quiet ? function() {} : setStatus;
+    const seq = ++statusSeq;
     try {
+      // A streamed map first by name only: its server may take long, or
+      // never answer, and Remove and Choose must not wait for that. (A
+      // worker from before this page does not know `peek`.)
+      const p = await askSW({ type: 'peek' });
+      if (seq !== statusSeq) return null;
+      if (p && p.ok && p.source === 'url') {
+        show('warn', 'Connecting…', (p.name ? p.name + ' · ' : '') + 'streamed from ' + hostOf(p.url));
+        openBtn.style.display = '';
+        clearBtn.style.display = '';
+        pickBtn.textContent = 'Change ZIM';
+        if (quiet) return p;
+        if (opts && opts.known) opts.known();
+      }
       const r = await askSW({ type: 'status' });
+      if (seq !== statusSeq) return null;
       if (r && r.ok && r.loaded) {
         const streaming = r.source === 'url';
         show('ok', streaming ? 'Streaming from ' + hostOf(r.url) : 'ZIM loaded',
@@ -327,8 +354,10 @@
         clearBtn.style.display = 'none';
         pickBtn.textContent = 'Choose a ZIM file';
       }
+      return r;
     } catch (err) {
-      show('err', 'Status check failed', String(err && err.message || err));
+      if (seq === statusSeq) show('err', 'Status check failed', String(err && err.message || err));
+      return null;
     }
   }
 
@@ -466,8 +495,9 @@
             if (!sess || !sess.ok) throw new Error(sess && sess.error || 'could not open the file');
             setStatus('ok', 'Map open (not saved)',
               file.name + ' · ' + size + ' — opened directly from your device. '
-              + 'It is not copied into the browser, so if this tab is closed or the '
-              + 'browser evicts the worker you will need to pick the file again.');
+              + 'It is not copied into the browser: closing this tab, switching to '
+              + 'another app or leaving the map idle for a while can close it, and '
+              + 'then you have to pick the file again.');
             setTimeout(() => { window.location.href = viewerUrl(); }, 900);
             return;
           }
@@ -641,8 +671,61 @@
     }
   }
 
+  // The map picked from this device that streaming another would push out
+  // (saved in the browser, or open for this session only), as the worker's
+  // {name, session}; null when there is none. A streamed map is only a
+  // URL, so replacing one loses nothing.
+  async function localMap() {
+    let r = await askSW({ type: 'peek' });
+    // A worker from before this page (a deploy just landed) has no `peek`.
+    if (r && !r.ok && /unknown message type/.test(r.error || '')) r = await askSW({ type: 'status' });
+    if (!r || !r.ok) throw new Error(r && r.error || 'the app did not answer');
+    return r.present && r.source === 'file' ? { name: r.name || '', session: !!r.session } : null;
+  }
+
+  // A map file's name without what does not tell maps apart: the code of
+  // the viewer it carries (osm-x-2026-10-26.v5590ad0c.zim) and the number a
+  // browser gives a second download ("… (1).zim").
+  function mapName(file) {
+    return String(file).replace(/\s*\(\d+\)(?=\.zim$)/i, '').replace(/\.v[0-9a-f]{8}(?=\.zim$)/i, '');
+  }
+
+  // Arrived with ?zim=<raw> while a map from this device is open. The same
+  // file: open that one. Another: only Stream may replace it (it took a
+  // download of gigabytes and minutes of copying to get here, and the
+  // person may have only followed a link). Leaves the page waiting.
+  async function askBeforeReplacing(raw, mine, saveData) {
+    let link;
+    setStatus('warn', 'Resolving…', raw);
+    try {
+      link = await resolveZimUrl(raw);
+    } catch (err) {
+      await refreshStatus({ quiet: true });
+      setStatus('err', 'Can\'t stream that', String(err && err.message || err));
+      return;
+    }
+    if (mapName(link.name) === mapName(mine.name)) {
+      const r = await askSW({ type: 'status' });
+      if (r && r.ok && r.loaded) {
+        dbg('the linked map is already on this device', mine);
+        window.location.replace(viewerUrl());
+        return;
+      }
+    }
+    await refreshStatus({ quiet: true });
+    setStatus('warn', 'Replace the map on this device?',
+      'This link streams ' + link.name + '. ' + (mine.session
+        ? 'You have ' + mine.name + ' open from your device; streaming closes it, and you would have to pick the file again. '
+        : 'Streaming removes your saved copy of ' + mine.name + ' from this browser. ') +
+      (saveData ? 'Data Saver is on, and a first look reads about 15–25 MB. ' : '') +
+      'Press Stream to go ahead' +
+      (openBtn.style.display === 'none' ? '.' : ', or Open viewer to keep your map.'));
+  }
+
+  let choosing = false;                // the file dialog was opened
   pickBtn.addEventListener('click', async () => {
     if (busy) return;
+    choosing = true;
     const file = await pickFile();
     if (file) loadZim(file);
   });
@@ -683,11 +766,25 @@
       // Arrived from a catalog Preview button or a shared link: stream
       // that ZIM and go straight to the viewer — unless the phone is in
       // Data Saver mode, where a first look at a large region (15–25 MB)
-      // should be a choice: the URL is filled in, Stream starts it.
+      // should be a choice: the URL is filled in, Stream starts it. The
+      // same when it would push out a map picked from this device.
       const wanted = params.get('zim');
       if (wanted) {
         urlInput.value = wanted;
         const saveData = !!(navigator.connection && navigator.connection.saveData);
+        let mine;
+        try {
+          mine = await localMap();
+        } catch (err) {
+          setStatus('err', 'Status check failed', String(err && err.message || err));
+          setBusy(false);
+          return;
+        }
+        if (mine) {
+          await askBeforeReplacing(wanted, mine, saveData);
+          setBusy(false);
+          return;
+        }
         if (!saveData) {
           setBusy(false);
           await loadZimUrl(wanted);
@@ -700,7 +797,12 @@
         setBusy(false);
         return;
       }
-      await refreshStatus();
+      let unlocked = false;
+      const now = await refreshStatus({ known: () => { unlocked = true; setBusy(false); } });
+      if (!now) {                      // it failed and said so, or the user has begun something else
+        if (!unlocked) setBusy(false);
+        return;
+      }
       // The viewer sent the user here because it had nothing to show.
       let reason = null;
       try {
@@ -715,10 +817,9 @@
         // Only reachable with a record present (an older build stored a
         // ZIM without map-config.json, or the record went stale); with
         // nothing stored refreshStatus already said "No ZIM loaded".
-        const r = await askSW({ type: 'status' }).catch(() => null);
-        if (r && r.ok && r.present) {
+        if (now.ok && now.present) {
           setStatus('err', 'The viewer could not use this ZIM',
-            (r.name ? r.name + ' ' : 'It ') + 'opens but has no map in it (no map-config.json). ' +
+            (now.name ? now.name + ' ' : 'It ') + 'opens but has no map in it (no map-config.json). ' +
             'Remove it and pick a StreetZim map.');
           openBtn.style.display = 'none';
         }
@@ -726,9 +827,8 @@
       // Installed app (Add to Home Screen): a launch lands here, so go
       // on to the map when one is loaded — the viewer's "Change map" link
       // and the ?picker=1 bounce come back here without forwarding.
-      if (isStandalone() && !params.has('picker') && !reason) {
-        const r = await askSW({ type: 'status' }).catch(() => null);
-        if (r && r.ok && r.loaded) {
+      if (isStandalone() && !params.has('picker') && !reason && !choosing) {
+        if (now.ok && now.loaded) {
           dbg('standalone launch: forwarding to the viewer');
           window.location.replace(viewerUrl());
           return;

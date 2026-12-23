@@ -160,6 +160,321 @@ test('a retired source stays removable and cannot serve a cached entry', async (
   assert.equal(response.headers.get('X-Streetzim-Upstream'), '409');
 });
 
+test('peek names the selected map without opening it', async () => {
+  const sw = drive();
+  assert.deepEqual(await sw.ask({ type: 'peek' }), { ok: true, present: false, source: null, name: null, url: null, session: false });
+  // Opening this one would never end; the saved record alone answers.
+  sw.record = { blob: { name: 'saved.zim', opening: deferred() }, name: 'saved.zim' };
+  const pending = sw.ask({ type: 'status' });
+  await new Promise(setImmediate);
+  assert.deepEqual(await sw.ask({ type: 'peek' }), { ok: true, present: true, source: 'file', name: 'saved.zim', url: null, session: false });
+  sw.record.blob.opening.resolve();
+  assert.equal((await pending).loaded, true);
+  sw.record = { url: 'https://example.test/s.zim', name: 's.zim' };
+  const streamed = await sw.ask({ type: 'peek' });
+  assert.deepEqual([streamed.source, streamed.url], ['url', 'https://example.test/s.zim']);
+  assert.ok((await sw.set({ name: 'open.zim' }, true)).ok);
+  assert.deepEqual(await sw.ask({ type: 'peek' }), { ok: true, present: true, source: 'file', name: 'open.zim', url: null, session: true });
+});
+
+// The shell half of web/drive/sw.js over a Cache API in memory. `net(path)`
+// answers a fetch: a body string, or anything it throws or returns as a
+// promise. Timers run only through `elapse`. `room`: how many more entries
+// the storage takes; a deleted one gives room back only when `freed` says so
+// (Chromium does it late, when something still holds the entry).
+const SITE = 'https://example.test';
+const SHELL = /const SHELL_CACHE = '([^']+)'/.exec(read('web/drive/sw.js'))[1];
+function shell(net, cachesNow = {}) {
+  const events = {}, timers = [], stores = new Map();
+  const sw = { stores, room: Infinity, freed: true, skipped: false, waits: [] };
+  const key = (r) => new URL(typeof r === 'string' ? r : r.url, SITE + '/drive/sw.js').pathname;
+  const cacheOf = (name) => ({
+    async match(r) { const b = stores.get(name)?.get(key(r)); return b === undefined ? undefined : new Response(b); },
+    async put(r, res) {
+      const body = await res.text();
+      if (sw.room < 1) throw new DOMException('no room', 'QuotaExceededError');
+      sw.room--;
+      stores.get(name).set(key(r), body);
+    },
+    async delete(r) { const was = stores.get(name).delete(key(r)); if (was && sw.freed) sw.room++; return was; },
+    async keys() { return [...stores.get(name).keys()].map((k) => ({ url: SITE + k })); },
+  });
+  for (const [name, files] of Object.entries(cachesNow)) stores.set(name, new Map(Object.entries(files)));
+  const caches = {
+    async open(name) { if (!stores.has(name)) stores.set(name, new Map()); return cacheOf(name); },
+    async has(name) { return stores.has(name); },
+    async keys() { return [...stores.keys()]; },
+    async delete(name) { return stores.delete(name); },
+    async match(r) { for (const n of stores.keys()) { const hit = await cacheOf(n).match(r); if (hit) return hit; } return undefined; },
+  };
+  const self = {
+    addEventListener(type, handler) { events[type] = handler; },
+    async skipWaiting() { sw.skipped = true; },
+    clients: { async claim() {}, async matchAll() { return []; } },
+  };
+  const fetch = async (r) => { const b = await net(key(r)); return b instanceof Response ? b : new Response(b); };
+  const quiet = { ...console, warn() {} };
+  new Function('self', 'importScripts', 'caches', 'fetch', 'location', 'setTimeout', 'clearTimeout', 'console', read('web/drive/sw.js'))(
+    self, () => {}, caches, fetch, { origin: SITE, href: SITE + '/drive/sw.js' },
+    (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, (id) => { if (id) timers[id - 1] = null; }, quiet);
+  const fire = (type) => { let p; events[type]({ waitUntil(x) { p = x; } }); return p; };
+  sw.install = () => fire('install');
+  sw.activate = () => fire('activate');
+  // `page`: the client asking; with `navigate`, the client the answer makes
+  // (`from`: the one it leaves, which some engines name).
+  sw.get = (path, method = 'GET', page = '', navigate = false, from = '') => {
+    let answer;
+    const request = { url: SITE + path, method, mode: navigate ? 'navigate' : 'no-cors', headers: new Headers() };
+    events.fetch({ request, clientId: navigate ? from : page, resultingClientId: navigate ? page : '', respondWith(p) { answer = Promise.resolve(p); }, waitUntil(p) { sw.waits.push(p); } });
+    return answer;
+  };
+  sw.elapse = (ms) => { timers.forEach((t, i) => { if (t && t.ms <= ms) { timers[i] = null; t.fn(); } }); };
+  sw.offline = async (path) => { const r = sw.get(path); return (await r).status === 200 ? (await r).text() : null; };
+  return sw;
+}
+const within = (ms, p) => Promise.race([p, new Promise((r, j) => { setTimeout(j, ms, new Error('no answer')); })]);
+const OLD = 'streetzim-drive-shell-old';
+const shellFiles = (body) => Object.fromEntries(['', 'index.html', 'viewer/', 'viewer/index.html', 'viewer/places/',
+  'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'preview-config.js',
+  'viewer/routing-worker.js', 'viewer/maplibre-gl.js', 'viewer/maplibre-gl.css', 'viewer/maplibre-gl-legacy.js']
+  .map((f) => ['/drive/' + f, body]));
+
+const NAMES = ['', 'viewer/', 'viewer/index.html', 'viewer/places/', 'viewer/places.html', 'viewer/places',
+  'viewer/routing-worker.js', 'viewer/maplibre-gl.js', 'viewer/maplibre-gl.css', 'viewer/maplibre-gl-legacy.js'].map((f) => '/drive/' + f);
+
+test('an update that cannot fetch some shell files keeps the old copies of them, and only them', async () => {
+  let up = true;
+  const sw = shell((path) => { if (!up || /icon|config/.test(path)) throw new TypeError('network'); return 'new'; }, { [OLD]: shellFiles('old') });
+  await sw.install();
+  await sw.activate();
+  assert.deepEqual([...sw.stores.get(OLD).keys()].sort(), ['/drive/icon-192.png', '/drive/icon-512.png', '/drive/preview-config.js']);
+  up = false;
+  assert.equal(await sw.offline('/drive/icon-192.png'), 'old');
+  assert.equal(await sw.offline('/drive/viewer/index.html'), 'new');
+});
+
+const VIEWER = NAMES.filter((path) => path.startsWith('/drive/viewer/'));
+const viewerOffline = async (sw) => [...new Set(await Promise.all(VIEWER.map((path) => sw.offline(path))))];
+
+test('the viewer is cached from one deploy: one file lost keeps the old ones, all of them', async () => {
+  for (const lost of [/viewer\/$/, /maplibre-gl\.js/, /maplibre-gl\.css/, /routing-worker/]) {
+    // `half`: a later install, killed half way, left some of its own.
+    for (const between of [{}, { 'streetzim-drive-shell-half': { '/drive/viewer/': 'half', '/drive/viewer/maplibre-gl.css': 'half' } },
+                           { [SHELL]: { '/drive/viewer/': 'half' } }]) {
+      let up = true, failing = lost;
+      const sw = shell((path) => { if (!up || (failing && failing.test(path))) throw new TypeError('network'); return 'new'; },
+        { [OLD]: shellFiles('old'), ...between });
+      await sw.install();
+      await sw.activate();
+      failing = null;                                    // an ordinary visit must not mix them either
+      for (const path of ['/drive/viewer/', '/drive/viewer/routing-worker.js']) assert.equal(await (await sw.get(path)).text(), 'new');
+      await Promise.all(sw.waits);
+      up = false;
+      assert.deepEqual(await viewerOffline(sw), ['old'], `without ${lost}`);
+      assert.equal(await sw.offline('/drive/'), 'new');
+      up = true;                                         // the next install that gets them all
+      await sw.install();
+      await sw.activate();
+      up = false;
+      assert.deepEqual(await viewerOffline(sw), ['new']);
+      assert.deepEqual([...sw.stores.keys()], [SHELL]);
+    }
+  }
+});
+
+test('with the storage full an update installs, loses nothing, and downloads nothing again', async () => {
+  for (const [room, freed] of [[0, true], [0, false], [3, true], [3, false], [1, true], [5, false], [9, true], [9, false], [11, false]]) {
+    const fits = room === 11 || (room === 9 && freed);
+    let up = true;
+    const asked = [];
+    const sw = shell((path) => { if (!up) throw new TypeError('offline'); asked.push(path); return 'new'; }, { [OLD]: shellFiles('old') });
+    Object.assign(sw, { room, freed });
+    await sw.install();
+    assert.equal(sw.skipped, true, 'the newer worker takes over');
+    assert.equal(new Set(asked).size, asked.length, 'each file once');
+    assert.ok(!asked.some((p) => /index\.html|places\.html/.test(p)), 'not under a second name');
+    for (const activated of [false, true]) {
+      if (activated) { up = true; await sw.activate(); }
+      up = false;
+      for (const path of NAMES) assert.match(String(await sw.offline(path)), /^(new|old)$/, `${path} with room ${room}, ${freed}`);
+    }
+    assert.deepEqual(await viewerOffline(sw), [fits ? 'new' : 'old'], `the viewer with room ${room}, ${freed}`);
+    // One file at a time is enough for the rest, where a deleted one's room comes back.
+    if (freed && room) assert.equal(await sw.offline('/drive/preview-config.js'), 'new');
+    if (fits) assert.deepEqual([...sw.stores.keys()], [SHELL]);
+  }
+});
+
+test('the newest generation answers first, then the others from the newest back', async () => {
+  const older = 'streetzim-drive-shell-older';
+  let up = true;
+  const sw = shell((path) => { if (!up || /icon/.test(path)) throw new TypeError('network'); return 'new'; },
+    { [older]: shellFiles('older'), [OLD]: { '/drive/icon-192.png': 'old' } });
+  for (const activated of [false, true]) {
+    up = true;
+    if (activated) await sw.activate(); else await sw.install();
+    up = false;
+    assert.deepEqual([await sw.offline('/drive/'), await sw.offline('/drive/icon-192.png'),
+                      await sw.offline('/drive/icon-512.png')], ['new', 'old', 'older']);
+  }
+  assert.equal(sw.stores.get(older).has('/drive/icon-192.png'), false);
+});
+
+test('what an install killed half way left behind is completed, or cleared with its generation', async () => {
+  let up = false;
+  const sw = shell(() => { if (!up) throw new TypeError('network'); return 'new'; }, { [OLD]: shellFiles('old'), [SHELL]: { '/drive/': 'half' } });
+  await sw.install();                                   // the same generation again, with nothing to be had
+  await sw.activate();
+  assert.equal(await sw.offline('/drive/'), 'half', 'its own copy stays');
+  assert.equal(await sw.offline('/drive/viewer/'), 'old');
+  let reach = true;
+  const full = shell(() => { if (!reach) throw new TypeError('offline'); return 'new'; }, { [OLD]: shellFiles('old'), [SHELL]: { '/drive/': 'half' } });
+  Object.assign(full, { room: 0, freed: false });
+  await full.install();
+  assert.equal(full.skipped, true, 'nor does it keep a later install from finishing');
+  await full.activate();
+  reach = false;
+  for (const path of NAMES) assert.match(String(await full.offline(path)), /^(new|old|half)$/, path);
+  const next = shell(() => 'new', { [OLD]: shellFiles('old'), 'streetzim-drive-shell-half': { '/drive/': 'half' } });
+  await next.install();
+  await next.activate();
+  assert.deepEqual([...next.stores.keys()], [SHELL]);
+});
+
+test('a page from the cache gets its scripts from there too, though the network is back', async () => {
+  for (const how of ['overdue', 'offline']) {
+    const html = deferred();
+    const sw = shell((path) => {
+      if (path !== '/drive/viewer/') return 'v2';
+      if (how === 'offline') throw new TypeError('offline');
+      return html.promise;
+    }, { [SHELL]: shellFiles('v1') });
+    const page = sw.get('/drive/viewer/', 'GET', 'page', true);
+    sw.elapse(5000);
+    assert.equal(await (await page).text(), 'v1');
+    const script = sw.get('/drive/viewer/maplibre-gl.js', 'GET', 'page');
+    assert.equal(await (await script).text(), 'v1');
+    assert.equal(await (await sw.get('/drive/viewer/routing-worker.js', 'GET', 'page')).text(), 'v1');
+    assert.equal(await (await sw.get('/drive/viewer/NotoSansThai-Regular.otf', 'GET', 'page')).text(), 'v2', 'what the cache lacks');
+    assert.equal(await (await sw.get('/drive/viewer/maplibre-gl.css', 'GET', 'other page')).text(), 'v2');
+    // Leaving it is not asking for one of its scripts: network first.
+    if (how === 'overdue') assert.equal(await (await sw.get('/drive/viewer/places/', 'GET', 'next', true, 'page')).text(), 'v2');
+    html.resolve('v2');
+    await Promise.all(sw.waits);
+  }
+  // Only from the cache its HTML came from: a file that one lacks is asked
+  // of the network, before any other cache, with the usual deadline.
+  let hung = false;
+  const files = shellFiles('v1');
+  delete files['/drive/viewer/maplibre-gl.css'];
+  const two = shell((path) => {
+    if (path === '/drive/viewer/') throw new TypeError('offline');
+    return hung ? new Promise(() => {}) : 'v2';
+  }, { [OLD]: { '/drive/viewer/maplibre-gl.css': 'v0' }, [SHELL]: files });
+  await two.get('/drive/viewer/', 'GET', 'page', true);
+  assert.equal(await (await two.get('/drive/viewer/maplibre-gl.css', 'GET', 'page')).text(), 'v2');
+  hung = true;
+  const late = two.get('/drive/viewer/maplibre-gl.css', 'GET', 'page');
+  await new Promise((r) => setTimeout(r, 20));
+  two.elapse(5000);
+  assert.equal(await (await within(3000, late)).text(), 'v0');
+  const sw = shell(() => 'v2', { [SHELL]: shellFiles('v1') });
+  await sw.get('/drive/viewer/', 'GET', 'page', true);
+  assert.equal(await (await sw.get('/drive/viewer/maplibre-gl.js', 'GET', 'page')).text(), 'v2', 'a page from the network');
+});
+
+test('an update installs without a file the old cache did not have either', async () => {
+  const files = shellFiles('old');
+  delete files['/drive/viewer/maplibre-gl-legacy.js'];
+  const sw = shell((path) => { if (/legacy/.test(path)) throw new TypeError('network'); return 'new'; }, { [OLD]: files });
+  await sw.install();
+  assert.equal(sw.skipped, true);
+});
+
+test('a first install stays best-effort', async () => {
+  for (const before of [{}, { [OLD]: { '/drive/': 'old' } }]) {        // none, or one that never worked offline
+    let up = false;
+    const sw = shell((path) => { if (!up && /maplibre/.test(path)) throw new TypeError('network'); return 'new'; }, before);
+    await sw.install();
+    assert.equal(sw.skipped, true);
+    assert.equal(sw.stores.get(SHELL).get('/drive/viewer/'), 'new');
+    up = true;                                           // a visit fetches what no cache has
+    await sw.get('/drive/viewer/maplibre-gl.js');
+    await Promise.all(sw.waits);
+    assert.equal(sw.stores.get(SHELL).get('/drive/viewer/maplibre-gl.js'), 'new');
+  }
+});
+
+test('the cached shell answers when the network does not in time; the late answer is stored, but for the viewer', async () => {
+  for (const [path, then] of [['/drive/viewer/?debug=1', 'cached'], ['/drive/?picker=1', 'fresh']]) {
+    const slow = deferred();
+    const sw = shell(() => slow.promise, { [SHELL]: shellFiles('cached') });
+    const answer = sw.get(path);
+    let got = null;
+    answer.then((r) => { got = r; });
+    sw.elapse(3000);
+    await new Promise(setImmediate);
+    assert.equal(got, null, 'still inside the deadline');
+    sw.elapse(6000);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(got, 'nothing shown after 6 s with a cached copy at hand');
+    assert.equal(await got.text(), 'cached');
+    slow.resolve('fresh');
+    await Promise.all(sw.waits);
+    assert.equal(sw.stores.get(SHELL).get(path.split('?')[0]), then);
+  }
+  // Its scripts, asked for next, wait a second, not five; any answer from
+  // the network ends that.
+  const again = deferred();
+  const sw2 = shell((path) => (path.endsWith('.css') ? 'fresh' : again.promise), { [SHELL]: shellFiles('cached') });
+  sw2.get('/drive/viewer/');
+  sw2.elapse(6000);
+  const script = sw2.get('/drive/viewer/maplibre-gl.js');
+  sw2.elapse(1500);
+  assert.equal(await (await script).text(), 'cached');
+  await sw2.get('/drive/viewer/maplibre-gl.css');
+  let early = false;
+  sw2.get('/drive/viewer/maplibre-gl.js').then(() => { early = true; });
+  sw2.elapse(3000);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(early, false);
+  // The deploy stamp has no copy: a hung request ends as offline does.
+  const sw = shell(() => new Promise(() => {}));
+  const stamp = sw.get('/drive/build-info.js?t=1');
+  sw.elapse(6000);
+  assert.match(await (await stamp).text(), /offline/);
+});
+
+test('the network answer wins within the deadline, and without a cached copy it is waited for', async () => {
+  let slow = deferred();
+  const sw = shell(() => slow.promise, { [SHELL]: shellFiles('cached') });
+  let answer = sw.get('/drive/viewer/');
+  sw.elapse(3000);
+  slow.resolve('fresh');
+  assert.equal(await (await answer).text(), 'fresh');
+  slow = deferred();
+  answer = sw.get('/drive/viewer/places/');
+  sw.stores.get(SHELL).delete('/drive/viewer/places/');
+  sw.elapse(6000);
+  await new Promise(setImmediate);
+  slow.resolve('fresh places');
+  assert.equal(await (await answer).text(), 'fresh places');
+});
+
+test('offline: the cached shell at once, else 404; a HEAD is never stored', async () => {
+  let up = false;
+  const sw = shell(() => { if (!up) throw new TypeError('offline'); return ''; }, { [SHELL]: shellFiles('cached') });
+  assert.equal(await (await sw.get('/drive/viewer/')).text(), 'cached');
+  assert.equal((await sw.get('/drive/viewer/NotoSansThai-Regular.otf')).status, 404);
+  assert.equal((await sw.get('/drive/viewer/', 'HEAD')).status, 404, 'a HEAD is not answered with the cached body');
+  up = true;
+  for (const path of ['/drive/', '/drive/viewer/']) {
+    assert.equal((await sw.get(path, 'HEAD')).status, 200);
+    await Promise.all(sw.waits);
+    assert.equal(sw.stores.get(SHELL).get(path), 'cached');
+  }
+});
+
 function builder() {
   const events = {};
   const self = {

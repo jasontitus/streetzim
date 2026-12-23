@@ -342,6 +342,11 @@
     human.forEach((t) => addEventListener(t, onHuman, { capture: true, passive: true }));
   }
 
+  // The language the visitor asked for, in the address or by choosing one
+  // here. It stays when another region is chosen, also after a region that
+  // does not have it.
+  let chosenLang = q.get('lang');
+
   function pickRegion() {
     region = index.regions.find((r) => r.id === $('region').value);
     if (!region) { $('notice').textContent = 'No such region. Pick one from the list.'; return; }
@@ -371,7 +376,7 @@
         if (running || tooSoon(ev)) { ev.preventDefault(); return; }    // one build at a time
         if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) return;
         ev.preventDefault();
-        $('lang').value = m.lang; pickLang();
+        chosenLang = $('lang').value = m.lang; pickLang();
         start();
       };
       const meta = document.createElement('span');
@@ -390,7 +395,7 @@
           if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) return;
           ev.preventDefault();
           if (running || tooSoon(ev)) return;
-          $('lang').value = m.lang; pickLang();
+          chosenLang = $('lang').value = m.lang; pickLang();
           startDirect(dUrl, false);
         };
         li.append(d);
@@ -433,11 +438,25 @@
     const sel = $('lang');
     sel.innerHTML = '';
     for (const m of region.menu) sel.add(new Option(pickerName(m.lang, m.label), m.lang));
-    const pref = (navigator.languages || []).map((l) => l.split('-')[0]);
-    const want = q.get('lang') || pref.find((l) => region.menu.some((m) => m.lang === l));
-    if (want && region.menu.some((m) => m.lang === want)) sel.value = want;
-    sel.onchange = pickLang;
+    const has = (l) => region.menu.some((m) => m.lang === l);
+    const want = has(chosenLang) ? chosenLang : browserLangs().find(has);
+    if (want) sel.value = want;
+    sel.onchange = () => { chosenLang = sel.value; pickLang(); };
     pickLang();
+  }
+
+  // The browser's languages in the codes the maps are listed under:
+  // Norwegian browsers say nb or nn, Filipino ones fil (CLDR_CODES in
+  // tools/gen_geofabrik_languages.py).
+  const LANG_ALIAS = { nb: 'no', nn: 'no', fil: 'tl', gsw: 'de' };
+  function browserLangs() {
+    const out = [];
+    for (const l of navigator.languages || []) {
+      const code = l.split('-')[0].toLowerCase();
+      out.push(code);
+      if (LANG_ALIAS[code]) out.push(LANG_ALIAS[code]);
+    }
+    return out;
   }
 
   function pickLang() {
@@ -1136,7 +1155,7 @@
                    download_mb: Math.round((mode === 'net' ? recipe.base.size : 0) / 1e6 + entry.download_bytes / 1e6),
                    sink: sinkInfo ? sinkInfo.sink : 'pending' };
     track('build_start', base);
-    const worker = resources.worker = new Worker('assembler-worker.js?v=5');
+    const worker = resources.worker = new Worker('assembler-worker.js?v=6');
     running = { worker, base, t0, sent: new Set(), mode };
     checkReady();
     if (mode === 'net') jobShow('map', T.connecting(region.title), (planGot + checkGot) / netTotal);
@@ -1285,8 +1304,14 @@
       const t1 = performance.now();
       const r = await fetch(p.url, { headers: { Range: `bytes=${start}-${start + part - 1}` }, cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined });
       const ttfb = performance.now() - t1;
+      // A server that ignores the range answers 200 with the whole map, and
+      // four of those at once are gigabytes: look before reading.
+      if (r.status !== 206) {
+        if (r.body) r.body.cancel().catch(() => {});
+        throw new Error('HTTP ' + r.status);
+      }
       const n = (await r.arrayBuffer()).byteLength;
-      if (r.status !== 206 || n !== part) throw new Error('HTTP ' + r.status);
+      if (n !== part) throw new Error(`${n} of ${part} bytes`);
       return { n, ttfb };
     };
     let res;
