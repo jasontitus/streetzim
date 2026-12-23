@@ -2371,7 +2371,7 @@ const FIND_RESULTS_STASH_KEY = 'streetzim_find_results';
 // most browsers).
 function _pinShape(r) {
   const out = { n: r.n, a: r.a, o: r.o };
-  for (const k of ('t s cat l ws p soc brand wd'.split(' '))) {
+  for (const k of ('t s cat l ws p soc brand wd q w'.split(' '))) {
     if (r[k]) out[k] = r[k];
   }
   return out;

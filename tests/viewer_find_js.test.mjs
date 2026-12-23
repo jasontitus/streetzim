@@ -80,7 +80,7 @@ const FIND_API = ['_findResultsState', 'renderFindResultsFromStash', '_findResul
   'loadChipOnMap', '_searchAreaApply', 'EXPLORE_CHIPS', '_showPlaceDetail', '_hidePlaceDetail', '_findResultCard'];
 const ITEMS = [{ n: 'A', s: 'cafe', a: 43.7, o: 7.4 }, { n: 'B', s: 'bakery', a: 43.71, o: 7.41 }];
 
-function findPage({ storageThrows = false, fetch = null, wd = null } = {}) {
+function findPage({ storageThrows = false, fetch = null, wd = null, on = {} } = {}) {
   const document = fakeDom(), log = [], store = new Map();
   const deny = () => { if (storageThrows) throw new Error('QuotaExceededError'); };
   const sessionStorage = {
@@ -108,7 +108,7 @@ function findPage({ storageThrows = false, fetch = null, wd = null } = {}) {
     console: { log() {}, warn() {}, error() {} }, requestAnimationFrame() {}, setTimeout: () => 0, clearTimeout() {},
     szCardHidden: () => false, szArrowStep: (k) => (k === 'ArrowRight' ? 1 : k === 'ArrowLeft' ? -1 : 0),
     _wikiArticleLinks: () => [], _wikiAlsoIn: () => null, _wikiSheetLabel: () => '', _wikiLocalFacts: (x) => x,
-    getComputedStyle: () => ({}), IntersectionObserver: class { observe() {} disconnect() {} }, SZ_LANG2: '',
+    getComputedStyle: () => ({}), IntersectionObserver: class { observe() {} disconnect() {} }, SZ_LANG2: '', ...on,
   };
   // Whatever else the parts use of one another answers nothing.
   const scope = new Proxy(known, {
@@ -230,6 +230,22 @@ await ok('Find keys: Enter on a button is the button\'s, on the map it opens the
   assert.strictEqual(p.state.strip, null);
 });
 
+await ok('Find cards: the camera follows the keyboard\'s focus, not a tap on a card\'s button', () => {
+  // [what brings the focus, whether directions are on top by the time it settles]
+  for (const [how, hidden, moves] of [['key', false, true], ['tap', false, false], ['key', true, false]]) {
+    let timers = [];
+    const p = findPage({ on: { setTimeout: (f) => timers.push(f), szCardHidden: () => hidden } });
+    p.renderFindResultsFromStash(p.map, { label: 'x', items: ITEMS.slice() });
+    p.store.set('streetzim_find_results', JSON.stringify({ label: 'x', items: ITEMS }));
+    if (!p.state.strip) p.renderFindResultsFromStash(p.map);
+    p.state.active = 0; timers = [];
+    const card = p.state.track.children[1], button = card.all().find((c) => c.tagName === 'BUTTON' || (c.tagName === 'A' && c.href));
+    if (how === 'tap') card.on.mousedown({ target: button });
+    card.on.focusin({ target: button });
+    timers.forEach((f) => f());
+    assert.strictEqual(p.state.active, moves ? 1 : 0, `${how} ${hidden}`);
+  }
+});
 await ok('place sheet: focus goes in, Tab stays in, and it returns where it was', () => {
   const p = findPage();
   p.state.items = ITEMS;

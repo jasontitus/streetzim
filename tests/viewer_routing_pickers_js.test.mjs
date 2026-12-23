@@ -441,7 +441,7 @@ const APP = ['500-routing-panel.js', '510-routing-graph-formats.js', '520-routin
   '610-driving-hud-hooks.js'].map(part).join('\n').replace(/<\/script>[\s\S]*$/, '')
   .replace(/\n}\s*$/, `
   env.peek = () => ({ graph, originNode, destNode, lastRoute, travelMode, routingModes, active });
-  env.fn = { destPocketMain, findRouteMainThread, nearestNode, cancelInFlightRoute, initRoutingWorker, loadGraphGeoms };
+  env.fn = { destPocketMain, findRouteMainThread, findRoute, nearestNode, cancelInFlightRoute, initRoutingWorker, loadGraphGeoms };
   if (env.stub) {
     graph = { getName: () => '', isSpatial: true };
     nearestNode = (lat, lon, which) => new Promise((res, rej) => env.snaps.push({ which, lat, lon, rej,
@@ -772,6 +772,11 @@ await ok('main thread: opening a field, or a newer route, stops the search', asy
   const [old, newer] = await Promise.all([e.fn.findRouteMainThread(0, 2), e.fn.findRouteMainThread(0, 1)]);
   assert.deepStrictEqual([old, newer.coords.length], [{ _cancelled: true }, 2]);
 });
+await ok('a re-route asked for just before navigation ends does not start after it', async () => {
+  const e = boot(); await e.drawn(); e.els['routing-drive'].click(); e.geo.watch(e.fix(0.5, 0.2));
+  e.els['drive-reroute-btn'].click(); e.els['drive-exit'].click(); await tick(5);
+  assert.deepStrictEqual([e.snaps.length, e.go(), e.api.driveActive], [0, true, false]);
+});
 await ok('without a worker only cars are offered, and a walk asked for is a drive', async () => {
   const e = await bootReal({ config: { routingModes: ['walk', 'bike'] } });
   assert.deepStrictEqual(e.api.travelModes, ['drive']);
@@ -782,8 +787,13 @@ await ok('without a worker only cars are offered, and a walk asked for is a driv
 });
 await ok('a worker script that did not arrive is asked for again, a missing one is not', async () => {
   const script = 'routing-worker.js';
-  for (const down of [true, false]) {
-    const fetch = graphFetch(); if (down) fetch.down.add(script);
+  const busy = (f, down) => {
+    if (down === 'lost') f.down.add(script);
+    if (down !== 503) return f;
+    return Object.assign(async (u) => ({ ...await f(u), ...(u === script ? { ok: false, status: 503 } : {}) }), f);
+  };
+  for (const down of ['lost', 503, false]) {
+    const fetch = busy(graphFetch(), down);
     const e = await bootReal({ Worker: class {}, fetch, config: { routingModes: ['walk'] } });
     const n = fetch.n[script];
     await e.fn.nearestNode(0.05, 0.05, 'origin');
@@ -1132,7 +1142,7 @@ await ok('after a re-route without a route, leaving navigation leaves the panel 
     return [e.api.driveActive, e.go(), e.layers.has('route-line'), ...shows(e).slice(1)];
   };
   const none = async (e) => { e.snaps.shift().res(5); await tick(); e.routes.shift().res(null); };
-  for (const exit of [null, (e) => e.api.exitDriveMode()]) {
+  for (const exit of [null, (e) => e.api.exitDriveMode(), (e) => e.els['drive-exit'].click()]) {
     assert.deepStrictEqual(await again(none, exit), [false, false, false, 'B', 5, 2, 'No route found', 'no-route']);
   }
   // Another way to follow the same line is not leaving.
@@ -1323,6 +1333,43 @@ await ok('the distance off the route is read out once, not with every fix', asyn
     assert.deepStrictEqual(said, [['', 'polite'], ['Off route', 'polite'], ['Off route', 'off'], 'polite']);
   } finally { Date.now = now; }
 });
+await ok('main thread: a search with every cell in memory stops too', async () => {
+  const keep = setInterval(() => {}, 20);
+  try {
+    const cells = roads(ROAD);
+    const e = await bootReal({ fetch: graphFetch(graphFiles(cells, true)) }), g = e.peek().graph, edges = g.edgesOfNode;
+    let pops = 0;
+    g.edgesOfNode = (n) => { pops++; for (const t = performance.now(); performance.now() - t < 25;); return edges.call(g, n); };
+    const run = e.fn.findRouteMainThread(0, 39);
+    while (pops < 3) await tick();
+    e.fn.cancelInFlightRoute();
+    const at = pops;
+    assert.deepStrictEqual(await run, { _cancelled: true });
+    assert.ok(pops <= at + 1, `${pops - at} nodes more`);
+  } finally { clearInterval(keep); }
+});
+await ok('a worker that crashed under a walk: the next route without it is a drive', async () => {
+  const fetch = withWorker(), Real = realWorker(fetch);
+  let crash;
+  class W extends Real {
+    constructor() {
+      super();
+      const add = this.addEventListener, on = [];
+      this.addEventListener = (t, f) => { if (t === 'error') on.push(f); add(t, f); };
+      crash = () => on.slice().forEach((f) => f({ message: 'crash' }));
+    }
+  }
+  const e = await bootReal({ fetch, Worker: W, config: { routingModes: ['walk'] } });
+  e.api.setTravelMode('walk');
+  e.api.setOrigin(0.05, 0.05, 'O'); await tick(60); e.api.setDest(0.05, 0.09, 'D'); await tick(80);
+  e.els['routing-walk'].click();
+  assert.strictEqual(e.api.driveActive, true);
+  crash(); await tick();
+  assert.deepStrictEqual(e.api.travelModes, ['drive', 'walk']);
+  e.els['drive-exit'].click();
+  await e.fn.findRoute(0, 1, 'walk').catch(() => {});
+  assert.deepStrictEqual([e.api.travelModes, e.api.travelMode], [['drive'], 'drive']);
+});
 await ok('main thread: a route stopped goes no further, and frees the cells unless a newer one uses them', async () => {
   const keep = setInterval(() => {}, 20);                   // the page's timers hold no process
   try {
@@ -1416,6 +1463,13 @@ await ok('facts that arrive take the focus only from the popup they replace', as
     assert.strictEqual(popup.took.length, 2);
     assert.strictEqual(popup.took[1], inside);
     assert.strictEqual(popup.options.focusAfterOpen, false);
+  }
+});
+await ok('the pointer over the map: the crosshair stays while the routing panel is open', () => {
+  for (const [open, want] of [[true, 'crosshair'], [false, '']]) {
+    const p = popups({ routing: { panelActive: open } });
+    p.on.mousemove[0]({ point: { x: 0, y: 0 } });
+    assert.strictEqual(p.cs.cursor, want);
   }
 });
 await ok('Directions in a popup goes through directionsTo', async () => {

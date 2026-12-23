@@ -376,10 +376,7 @@
       syncFullscreenGlyph();
     });
 
-    exitBtn.addEventListener('click', function() {
-      api.exit();
-      resetGoButtons();
-    });
+    exitBtn.addEventListener('click', leaveDriveMode);
 
     // Recenter button — only shows after the driver has touched the
     // camera manually; tapping it snaps back to the mode preset and

@@ -955,7 +955,15 @@ function _findResultCard(map, r, idx) {
   card.setAttribute('role', 'group');
   name.id = 'find-card-name-' + idx;
   card.setAttribute('aria-labelledby', name.id);
+  // Focus that a tap brings to a button is not the keyboard's: the button
+  // does what it says and the camera stays.
+  var tapped = false;
+  card.addEventListener('mousedown', function(e) {
+    tapped = !!(e.target.closest && e.target.closest('a[href], button'));
+    setTimeout(function() { tapped = false; }, 0);
+  });
   card.addEventListener('focusin', function() {   // or one of its buttons
+    if (tapped) return;
     _findResultsState.keyCard = idx;
     _settleActiveCard();
   });
@@ -983,6 +991,7 @@ function _findCenteredCardIdx() {
 function _settleActiveCard() {
   clearTimeout(_findResultsState.scrollDebounce);
   _findResultsState.scrollDebounce = setTimeout(function() {
+    if (szCardHidden('find')) return;    // directions opened meanwhile: the camera is theirs
     var idx = _findResultsState.keyCard >= 0 ? _findResultsState.keyCard : _findCenteredCardIdx();
     if (idx >= 0 && idx !== _findResultsState.active) {
       _setActiveResult(_findResultsState.map, idx, /*flyTo*/true);
