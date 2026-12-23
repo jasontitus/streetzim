@@ -172,6 +172,47 @@ def test_a_build_without_network_knows_the_old_holes(source, tmp_path, capsys):
     assert not list((tmp_path / "satellite_cache_sources").rglob("*.absent"))
 
 
+def test_holes_can_be_allowed(source, tmp_path, monkeypatch, capsys):
+    source.answer = lambda url: JPEG if _z(url) < 4 or _every_other(url) else _raise(
+        urllib.error.HTTPError(url, 404, "no such tile", {}, None))
+    first = _download(tmp_path)
+    for note in (tmp_path / "satellite_cache_sources").rglob("*.absent"):
+        note.unlink()                                # a cache from before there were any
+    source.answer = lambda url: _raise(ConnectionRefusedError("no route to host"))
+    monkeypatch.setattr(S, "OUTAGE_S", 0.0)
+    with pytest.raises(S.SatelliteSourceError, match="STREETZIM_ALLOW_SATELLITE_HOLES=1"):
+        _download(tmp_path)
+    monkeypatch.setenv("STREETZIM_ALLOW_SATELLITE_HOLES", "1")
+    assert _download(tmp_path) == first
+    assert "holes in imagery" in capsys.readouterr().out
+    assert not list((tmp_path / "satellite_cache_sources").rglob("*.absent"))
+
+
+def test_a_source_cache_that_cannot_be_written_costs_no_tile(source, tmp_path, monkeypatch, capsys):
+    # A full disk counted as failed downloads: a map with hardly any imagery.
+    real = open
+
+    def full(path, *a, **k):
+        if ".jpg." in str(path):
+            raise OSError(28, "No space left on device")
+        return real(path, *a, **k)
+    monkeypatch.setattr(S, "open", full, raising=False)
+    want = _download(tmp_path / "x", max_zoom=3)
+    assert want == len(list((tmp_path / "x" / "out").rglob("*.webp"))) == len(set(source.asked))
+    out = capsys.readouterr().out
+    assert out.count("cannot keep source tiles") == 1 and "holes" not in out
+
+
+def test_a_few_404s_while_the_source_is_down_are_not_remembered(source, tmp_path):
+    _download(tmp_path, max_zoom=3)
+    for y in (4, 5):
+        (tmp_path / "out" / "3" / "4" / f"{y}.webp").unlink()
+        (tmp_path / "satellite_cache_sources" / "3" / "4" / f"{y}.jpg").unlink()
+    source.answer = lambda url: _raise(urllib.error.HTTPError(url, 404, "maintenance", {}, None))
+    _download(tmp_path, max_zoom=3)
+    assert not list((tmp_path / "satellite_cache_sources").rglob("*.absent"))
+
+
 def test_a_404_of_a_source_that_is_down_is_not_remembered(source, tmp_path):
     source.answer = lambda url: JPEG if len(source.asked) <= 200 else _raise(
         urllib.error.HTTPError(url, 404, "maintenance", {}, None))
@@ -235,13 +276,13 @@ def test_another_quality_is_not_made_from_encoded_tiles(source, tmp_path):
         assert im.convert("RGB").getpixel((9, 9))[0] > 200            # red: the source's
 
 
-def _steps(tmp_path, satellite=True, terrain=True):
+def _steps(tmp_path, satellite=True, terrain=True, quality=65):
     args = argparse.Namespace(satellite_source=S.satellite_sources.BUILDER_DEFAULT,
                               terrain_dir=str(tmp_path / "terrain"))
     return coz._satellite_and_terrain(
         args=args, bbox_str="7,43,8,44", include_routing=False, include_satellite=satellite,
         include_terrain=terrain, include_wikidata=False, satellite_download_zoom=5,
-        satellite_format="webp", satellite_quality=65, satellite_tile_size=256,
+        satellite_format="webp", satellite_quality=quality, satellite_tile_size=256,
         terrain_max_zoom=8, total_steps=8)
 
 
@@ -307,6 +348,8 @@ def test_both_steps_done_is_as_before(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(S, "CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(coz, "download_satellite_tiles", lambda *a, **kw: 12)
     monkeypatch.setattr(coz, "generate_terrain_tiles", lambda *a, **kw: 7)
+    assert _steps(tmp_path, quality=80)[0] == str(tmp_path / "satellite_cache_webp_256_q80")
+    capsys.readouterr()
     assert _steps(tmp_path) == (str(tmp_path / "satellite_cache_webp_256"),
                                 str(tmp_path / "terrain"))
     out = capsys.readouterr().out

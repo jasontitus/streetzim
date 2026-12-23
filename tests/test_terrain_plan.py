@@ -7,10 +7,12 @@ download (or a stand-in for urlopen), so nothing touches the network."""
 from __future__ import annotations
 
 import argparse
+import inspect
 import io
 import os
 import re
 import sys
+import threading
 import urllib.error
 from pathlib import Path
 
@@ -477,6 +479,52 @@ def test_the_zim_takes_capped_tiles_from_their_own_folder(tmp_path, fake_dem):
     world.write_bytes(b"x")
     assert T.tile_folders(T.parse_bbox(BIG), 7, str(dest), str(world)) == {}
     assert T.tile_folders(T.parse_bbox(BBOX), 10, str(dest)) == {}
+
+
+def test_the_builder_hands_the_folders_to_the_zim_writer(tmp_path, monkeypatch):
+    import create_osm_zim as coz
+
+    class Args:
+        cluster_size, low_zoom_world_vrt = 2048, None
+
+        def __getattr__(self, name):
+            return None
+
+    class Asked(Exception):
+        pass
+
+    def create_zim(**kw):
+        raise Asked(kw["terrain_folders"])
+    monkeypatch.setattr(coz, "create_zim", create_zim)
+    with pytest.raises(Asked) as asked:
+        coz._write_zim(**{**dict.fromkeys(inspect.signature(coz._write_zim).parameters), "args": Args(),
+                          "bbox_str": BIG, "name": "x", "search_features": [], "tiles": [],
+                          "terrain_dir": str(tmp_path), "terrain_max_zoom": 7,
+                          "tmpdir": str(tmp_path), "output_path": str(tmp_path / "x.zim"),
+                          "map_config": {}, "zim_metadata": {}, "satellite_format": "avif"})
+    assert sorted(asked.value.args[0]) == [5, 6]
+
+
+@pytest.mark.parametrize("during", ["the downloads", "the tiles"])
+def test_the_terrain_step_gives_up_when_told_to(tmp_path, fake_dem, monkeypatch, during):
+    stop = threading.Event()
+    if during == "the downloads":
+        def failing(cell, sources, stats):
+            stop.set()
+            return "ok" if not stats.stop.is_set() else "failed"
+        monkeypatch.setattr(T, "_download_dem", failing)
+        with pytest.raises(T.DemDownloadError):
+            T.generate_terrain_tiles(BBOX, str(tmp_path / "t"), max_zoom=10, stop=stop)
+        return
+    vrts = T.plan_vrts
+
+    def then_stop(*a, **k):
+        made = vrts(*a, **k)
+        stop.set()                       # the satellite step failed meanwhile
+        return made
+    monkeypatch.setattr(T, "plan_vrts", then_stop)
+    with pytest.raises(RuntimeError, match="was stopped"):
+        T.generate_terrain_tiles(BBOX, str(tmp_path / "t"), max_zoom=10, stop=stop)
 
 
 def test_each_side_of_the_antimeridian_has_its_own_folder(tmp_path):

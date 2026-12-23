@@ -393,6 +393,8 @@ def _existing_file(path):
 
 def build_parser():
     parser = argparse.ArgumentParser(
+        # Short, for what parser.error prints above its one line.
+        usage="%(prog)s [options] (--help lists them)",
         description="Create a ZIM file with offline OpenStreetMap viewer",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""

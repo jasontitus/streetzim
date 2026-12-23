@@ -208,6 +208,20 @@ def test_batches_that_always_fail_do_not_keep_the_rest_from_every_build(monkeypa
     assert left == 20
 
 
+def test_an_answer_without_rows_is_not_an_answer(monkeypatch, tmp_path):
+    wc.save_cache(tmp_path, {"Q1": dict(OLD)})
+    monkeypatch.setattr(wc, "_run_sparql", lambda q, **kw: [])
+    assert wc.refetch_units(wc.load_cache(tmp_path), cache_dir=tmp_path) == 1
+    assert wc.load_cache(tmp_path) == {"Q1": OLD}
+
+
+def test_an_entry_fetched_later_than_the_cached_one_counts(tmp_path):
+    new = {**OLD, "qid": "Q1", "area_km2": 5.0, "si_units": True}
+    wc.save_cache(tmp_path, {"Q1": {**new, "area_km2": 3.4}})
+    wc.save_cache(tmp_path, {"Q1": new})
+    assert wc.load_cache(tmp_path)["Q1"]["area_km2"] == 5.0
+
+
 def test_an_interrupted_refetch_goes_on_where_it_stopped(monkeypatch, tmp_path):
     entries = {f"Q{n}": {**OLD, "qid": f"Q{n}"} for n in range(100, 130)}
     wc.save_cache(tmp_path, entries)

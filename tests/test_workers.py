@@ -72,6 +72,42 @@ def test_a_workers_exception_is_raised_as_itself(run):
         run(pool, _fail, range(20))
 
 
+@pytest.mark.parametrize("run", [
+    "with WorkerPool(2) as pool: pool.map(send, range(6))",
+    "with WorkerPool(2) as pool: list(pool.imap_unordered(send, range(6)))",
+    "pool = WorkerPool(2); next(pool.imap_unordered(send, range(1, 6))); pool._executor.submit(send, 0); "
+    "time.sleep(1.5); pool.kill(); raise WorkerDied('killed')"])
+def test_a_worker_killed_while_it_sends_its_result_ends_the_build(tmp_path, run):
+    # The executor waited for the rest of the result for good.
+    out = _run(tmp_path, f"""
+        import multiprocessing, os, signal, time
+        from streetzim.workers import WorkerDied, WorkerPool
+
+        class Part:
+            \"\"\"The start of a large result, then the out-of-memory killer.\"\"\"
+            def __reduce__(self):
+                q = Part.queue
+                q._writer._send((1 << 20).to_bytes(4, "big") + b"x" * 1000)
+                os.kill(os.getpid(), signal.SIGKILL)
+
+        def send(n):
+            if n == 0:
+                import gc
+                from multiprocessing.queues import SimpleQueue
+                Part.queue = next(q for q in gc.get_objects() if type(q) is SimpleQueue)
+                return Part()
+            time.sleep(0.2)
+            return n
+
+        if __name__ == "__main__":
+            try:
+                {run}
+            except WorkerDied as e:
+                print("died:", e)
+        """)
+    assert "died:" in out
+
+
 def test_the_items_are_taken_as_needed():
     taken = []
 
@@ -86,6 +122,20 @@ def test_the_items_are_taken_as_needed():
         # Two chunks per worker, and nothing beyond them.
         assert len(taken) <= 3 * 2 * W.CHUNKS_PER_WORKER
         results.close()
+        # map() has to give them all back, but does not send them all out.
+        most, submit = 0, pool._submit
+
+        def counting(*args):
+            nonlocal most
+            future = submit(*args)
+            if future is not None:
+                running.append(future)
+                most = max(most, sum(not f.done() for f in running))
+            return future
+        running = []
+        pool._submit = counting
+        pool.map(_pid_after, [0.01] * 40)
+        assert most <= 2 * W.CHUNKS_PER_WORKER
 
 
 def test_workers_run_their_initializer():
@@ -189,6 +239,9 @@ def test_every_executor_of_a_builder_step_ends_with_the_build(path):
         if isinstance(n, ast.Call) and ast.unparse(n.func).endswith("ProcessPoolExecutor"):
             start = {k.arg: ast.unparse(k.value) for k in n.keywords}.get("initializer")
             assert start in watching, f"{path}:{n.lineno}: use streetzim.workers.WorkerPool"
+        if isinstance(n, ast.With) and "ProcessPoolExecutor(" in ast.unparse(n.items[-1]):
+            assert ast.unparse(n.body[0]) == f"watch_workers({ast.unparse(n.items[-1].optional_vars)})", (
+                f"{path}:{n.lineno}: use streetzim.workers.WorkerPool")
 
 
 def test_a_worker_that_cannot_start_says_why():

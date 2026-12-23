@@ -28,7 +28,7 @@ import sqlite3
 import time
 
 from streetzim.cpus import build_cpus
-from streetzim.workers import WorkerPool, exit_with_parent
+from streetzim.workers import WorkerPool, exit_with_parent, watch_workers
 
 # Line-buffered like create_osm_zim's logging, so progress shows up live in
 # build logs.
@@ -875,6 +875,7 @@ def _finish_features_streaming(raw_path, output_dir, n_unique):
                                     mp_context=multiprocessing.get_context("spawn"),
                                     initializer=_init_location_worker,
                                     initargs=(_place_grid,)) as pool:
+            watch_workers(pool)
             inflight = deque()          # (batch, future) in submission order
             batch = []
 
@@ -1203,6 +1204,7 @@ def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None):
                 initializer=_init_location_worker,
                 initargs=(place_grid_dict,),
             ) as pool:
+                watch_workers(pool)
                 for batch_idx, locs in enumerate(pool.map(_assign_location_batch, batches)):
                     start_idx = batch_idx * batch_size
                     for j, loc in enumerate(locs):

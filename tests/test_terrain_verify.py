@@ -244,19 +244,20 @@ def test_dem_cells_come_in_together_and_keep_their_order(tmp_path, monkeypatch):
 
 
 def test_the_first_failed_cell_stops_the_other_downloads(tmp_path, monkeypatch):
-    begun = []
+    begun, told = [], []
 
     def resolve(path, sources, stats):
         begun.append(path)
         if path.endswith("E000.tif"):
             return "failed"
-        assert stats.stop.wait(10), "the others were not told to stop"
+        told.append(stats.stop.wait(5))      # in a thread nobody asks for it
         return "failed"
 
     monkeypatch.setattr(T, "_resolve_cell", resolve)
     with pytest.raises(T.DemDownloadError, match=r"dem_N00_E000\.tif could not"):
         T.fetch_plan_dems(_plan([(0, lon) for lon in range(100)]), str(tmp_path))
     assert len(begun) <= T.DEM_DOWNLOADS + 1
+    assert told and all(told), "the others were not told to stop"
 
 
 def test_a_stopped_download_leaves_nothing(tmp_path, monkeypatch):

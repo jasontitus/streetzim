@@ -3,7 +3,8 @@
 `multiprocessing.Pool` replaces a worker that dies and never answers for the
 chunk it was working on, so a build whose worker was killed (a container's
 memory limit, most often) waits for ever. WorkerPool runs on
-ProcessPoolExecutor, which notices, and raises WorkerDied instead.
+ProcessPoolExecutor, which notices, and raises WorkerDied instead; for a
+worker killed while it sends its result, with the help of watch_workers.
 
 The workers are spawned, never forked: they inherit no open GDAL handle, lock
 or thread of the build. What they run must be importable by name. An exception
@@ -20,11 +21,14 @@ from __future__ import annotations
 import multiprocessing
 import os
 import threading
+import time
 import traceback
+import weakref
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from itertools import islice
+from multiprocessing import connection
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from streetzim.isolate import portable
@@ -65,6 +69,49 @@ def exit_with_parent() -> None:
         threading.Thread(target=wait_for_it, name="parent-watch", daemon=True).start()
 
 
+def watch_workers(executor: ProcessPoolExecutor, every: float = 1.0, grace: float = 3.0) -> None:
+    """Have `executor` notice a worker killed half way through sending its
+    result. Its manager thread then waits for the rest, which cannot come, nor
+    can the end of the pipe: this process and the other workers hold it open.
+    So those are ended and this side of the pipe is closed, and the executor
+    fails with BrokenProcessPool as for any other death."""
+    processes: Any = getattr(executor, "_processes", None)
+    results: Any = getattr(executor, "_result_queue", None)
+    known = weakref.ref(executor)               # to be dropped without shutdown()
+
+    def watch() -> None:
+        manager: Any = None                     # started with the first chunk
+        dead_since: float | None = None
+        while True:
+            time.sleep(every)
+            if manager is None:
+                pool: Any = known()
+                manager = getattr(pool, "_executor_manager_thread", None)
+                if manager is None:
+                    if pool is None or getattr(pool, "_shutdown_thread", True):
+                        return
+                    continue
+                del pool
+            if not manager.is_alive():
+                return                          # shut down, or it noticed
+            workers = list(processes.values())
+            # Asking the sentinels first: exitcode reaps, which is the
+            # manager's to do unless it is stuck.
+            if not connection.wait([w.sentinel for w in workers], 0):
+                continue
+            if dead_since is None:
+                dead_since = time.monotonic()
+            if time.monotonic() - dead_since < grace or not any(w.exitcode for w in workers):
+                continue
+            for w in workers:
+                w.terminate()
+            results._writer.close()
+            return
+
+    if processes is not None and hasattr(results, "_writer"):
+        threading.Thread(target=watch, name="worker-watch", daemon=True).start()
+
+
 def _start_worker(initializer: Callable[..., object] | None, initargs: tuple[Any, ...]) -> None:
     global _start_error
     exit_with_parent()
@@ -102,6 +149,7 @@ class WorkerPool:
         self._executor = ProcessPoolExecutor(
             max_workers=max(1, workers), mp_context=multiprocessing.get_context("spawn"),
             initializer=_start_worker, initargs=(initializer, initargs))
+        watch_workers(self._executor)
 
     def __enter__(self) -> WorkerPool:
         return self

@@ -38,11 +38,17 @@ class SatelliteSourceError(RuntimeError):
     """The imagery could not be fetched; the message says how to build without."""
 
 
+# Set to 1: a source that is gone leaves holes and a warning. For a cache that
+# is complete but for tiles the source never had, and no network.
+HOLES_ENV = "STREETZIM_ALLOW_SATELLITE_HOLES"
+
+
 def _source_failure(what):
     return SatelliteSourceError(
         f"Satellite: {what}. The tiles fetched so far are kept: run the build "
         "again when the source can be reached, or build without --satellite "
-        "(on Zimfarm, set \"satellite\" to \"off\")")
+        "(on Zimfarm, set \"satellite\" to \"off\"). To take the holes, set "
+        f"{HOLES_ENV}=1")
 
 
 class _SourceState:
@@ -58,6 +64,7 @@ class _SourceState:
         self._row = 0                       # tiles without one that came,
         self._since = 0.0                   # and when the first of them was
         self._probing = False
+        self._holes_ok = os.environ.get(HOLES_ENV) == "1"
         self._lock = threading.Lock()
 
     def answered(self, tile):
@@ -82,7 +89,7 @@ class _SourceState:
             self._row += 1
             silent = now - self._since
             if (self._row < OUTAGE_TILES or silent < OUTAGE_S or self._probing
-                    or self.stop.is_set()):
+                    or self._holes_ok or self.stop.is_set()):
                 return
             self._probing = True
             alive = self._alive
@@ -108,7 +115,7 @@ class _SourceState:
         if not self._row:
             return self._alive > 0
         wrong = self._probe()
-        if wrong is not None and self._row < OUTAGE_TILES:
+        if wrong is not None and (self._row < OUTAGE_TILES or self._holes_ok):
             return False
         if wrong is not None:
             raise _source_failure("the last tiles asked for did not come, nor does "
@@ -230,6 +237,7 @@ def download_satellite_tiles(bbox_str, dest_dir, max_zoom=14, webp_quality=65,
     # any format), one per satellite source.
     tile_url = satellite_sources.get(source).tile_url
     source_cache_dir = satellite_cache_dirs(source)[0]
+    cache_trouble = []                      # the first OSError of a write to it
     os.makedirs(source_cache_dir, exist_ok=True)
     total_downloaded = 0
     total_skipped = 0
@@ -337,18 +345,8 @@ def download_satellite_tiles(bbox_str, dest_dir, max_zoom=14, webp_quality=65,
                     state.missed(tile, "an empty answer", absent=True)
                     return None, 0
                 image = _decode_source_image(io.BytesIO(jpg_data))
-                # Save to source cache only after decoding the complete body.
-                os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-                # Atomic: a killed write must not leave a truncated .jpg that
-                # every later build reuses (same rule as terrain and DEM).
-                _tmp = f"{cache_path}.{os.getpid()}-{threading.get_ident()}.tmp"
-                try:
-                    with open(_tmp, 'wb') as f:
-                        f.write(jpg_data)
-                    os.replace(_tmp, cache_path)
-                finally:
-                    if os.path.exists(_tmp):
-                        os.unlink(_tmp)
+                # Only after decoding the complete body.
+                _keep_source(jpg_data, cache_path)
                 if known_absent:
                     try:
                         os.unlink(absent_path)
@@ -375,6 +373,27 @@ def download_satellite_tiles(bbox_str, dest_dir, max_zoom=14, webp_quality=65,
                     print(f"\n    Warning: failed to download z{z}/{x}/{y}: {e}")
                     state.missed(tile, e)
         return None, 0
+
+    def _keep_source(jpg_data, cache_path):
+        """Save a downloaded tile in the source cache. One that cannot be
+        written (full, read-only) is no failed download: the tile is used."""
+        # Atomic: a killed write must not leave a truncated .jpg that
+        # every later build reuses (same rule as terrain and DEM).
+        tmp = f"{cache_path}.{os.getpid()}-{threading.get_ident()}.tmp"
+        try:
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            try:
+                with open(tmp, 'wb') as f:
+                    f.write(jpg_data)
+                os.replace(tmp, cache_path)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+        except OSError as e:
+            if not cache_trouble:
+                cache_trouble.append(e)
+                print(f"\n    Warning: cannot keep source tiles in {source_cache_dir} ({e}): "
+                      "the next build downloads them again", flush=True)
 
     def _remember_absent():
         """Mark the tiles the source does not have, once they were asked for

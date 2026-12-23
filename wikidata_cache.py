@@ -462,7 +462,8 @@ def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
     if not qids:
         return 0
     print(f"  Fetching the area and elevation of {len(qids)} cached Q-IDs again "
-          "(cached without their unit)...")
+          "(cached without their unit; once per region, at "
+          f"{batch_size} a second or slower)...")
     unsaved = {}
 
     def save():
@@ -480,7 +481,7 @@ def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
         last_save = time.monotonic()
 
     pacer = Pacer(1.0)
-    last_save = time.monotonic()
+    last_save = told = time.monotonic()
     batches = [qids[i:i + batch_size] for i in range(0, len(qids), batch_size)]
     # From a different one each time: two that always fail would else keep
     # every build from the rest.
@@ -519,6 +520,9 @@ def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
             entry.update(fresh.get(qid, {}))
             entry[SI_UNITS] = True
             unsaved[qid] = entry
+        if time.monotonic() - told >= 60:
+            told = time.monotonic()
+            print(f"    {answered:,} of {len(batches):,} batches", flush=True)
         if time.monotonic() - last_save >= save_every:
             save()
     save()

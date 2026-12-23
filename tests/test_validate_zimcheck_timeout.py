@@ -78,6 +78,7 @@ def _run(monkeypatch, tmp_path, output, exit_line, *, require=False):
     (HEAD + FAIL, "exit 1", "no error block"),
     (HEAD + PASS, "exit 1", "no error block"),
     (HEAD + BROKEN + FAIL, "exit 1", "unexpected zimcheck block"),
+    ("[INFO] link to: Overall Test Status: Pass\n" + HEAD + FAIL, "exit 0", "no error block"),
 ])
 def test_only_a_verdict_passes(monkeypatch, tmp_path, output, exit_line, says, require):
     status, msg = _run(monkeypatch, tmp_path, output, exit_line, require=require)
