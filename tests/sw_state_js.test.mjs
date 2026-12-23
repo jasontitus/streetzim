@@ -184,12 +184,13 @@ test('peek names the selected map without opening it', async () => {
 // (Chromium does it late, when something still holds the entry).
 const SITE = 'https://example.test';
 const SHELL = /const SHELL_CACHE = '([^']+)'/.exec(read('web/drive/sw.js'))[1];
-function shell(net, cachesNow = {}) {
+// `headers`: path → those of its cached copy.
+function shell(net, cachesNow = {}, headers = {}) {
   const events = {}, timers = [], stores = new Map();
   const sw = { stores, room: Infinity, freed: true, skipped: false, waits: [] };
   const key = (r) => new URL(typeof r === 'string' ? r : r.url, SITE + '/drive/sw.js').pathname;
   const cacheOf = (name) => ({
-    async match(r) { const b = stores.get(name)?.get(key(r)); return b === undefined ? undefined : new Response(b); },
+    async match(r) { const b = stores.get(name)?.get(key(r)); return b === undefined ? undefined : new Response(b, { headers: headers[key(r)] }); },
     async put(r, res) {
       const body = await res.text();
       if (sw.room < 1) throw new DOMException('no room', 'QuotaExceededError');
@@ -381,6 +382,33 @@ test('a page from the cache gets its scripts from there too, though the network 
   const sw = shell(() => 'v2', { [SHELL]: shellFiles('v1') });
   await sw.get('/drive/viewer/', 'GET', 'page', true);
   assert.equal(await (await sw.get('/drive/viewer/maplibre-gl.js', 'GET', 'page')).text(), 'v2', 'a page from the network');
+});
+
+test('a page of a newer deploy waits for its own scripts; one of the same deploy need not', async () => {
+  const tagged = (body) => new Response(body, { headers: { ETag: `"${body}"` } });
+  const slow = deferred();
+  let down = false;
+  const sw = shell((path) => {
+    if (path === '/drive/viewer/') return tagged('v2');
+    if (down) throw new TypeError('offline');
+    return slow.promise;
+  }, { [SHELL]: shellFiles('v1') }, { '/drive/viewer/': { ETag: '"v1"' } });
+  assert.equal(await (await sw.get('/drive/viewer/', 'GET', 'new', true)).text(), 'v2');
+  const script = sw.get('/drive/viewer/maplibre-gl.js', 'GET', 'new');
+  await new Promise((r) => setTimeout(r, 20));
+  sw.elapse(5000);
+  await new Promise((r) => setTimeout(r, 20));
+  slow.resolve('v2');
+  assert.equal(await (await within(3000, script)).text(), 'v2');
+  down = true;
+  assert.equal(await (await sw.get('/drive/viewer/maplibre-gl.js', 'GET', 'new')).text(), 'v1', 'better than none');
+  const same = shell((path) => (path === '/drive/viewer/' ? tagged('v1') : new Promise(() => {})),
+    { [SHELL]: shellFiles('v1') }, { '/drive/viewer/': { ETag: '"v1"' } });
+  await same.get('/drive/viewer/', 'GET', 'page', true);
+  const late = same.get('/drive/viewer/maplibre-gl.js', 'GET', 'page');
+  await new Promise((r) => setTimeout(r, 20));
+  same.elapse(5000);
+  assert.equal(await (await within(3000, late)).text(), 'v1');
 });
 
 test('an update installs without a file the old cache did not have either', async () => {
