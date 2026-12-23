@@ -49,7 +49,8 @@ licences; `streetzim/satellite_sources.py`).
   - `--satellite-quality N` — compression quality (default: 40 for AVIF, 65 for WebP)
   - `--satellite-tile-size {256|512}` — tile size (512 stitches 4 source tiles)
   - `--satellite-zoom N` — max zoom (default: same as `--max-zoom`)
-- **Invalidation:** Different format/size/quality creates a new cache directory; old caches are not deleted
+- **Missing tiles:** a tile the source does not have (404, empty) is left out, as is one that fails four tries, and again at the end of the download; the next build asks for them again. An empty `{y}.absent` beside the source tiles notes a 404 of a source that was up: a build without network then knows the hole for an old one (a cache without the notes, older than 2026-12 or without its source tiles, needs one build with network first). When 10 or more in a row did not come, and none for two minutes, the build asks for z0/0/0, which every source has, and stops only if that does not come either; so it does when the download ends that way
+- **Invalidation:** Different format/size/quality creates a new cache directory (`…_q<N>` for a quality other than the default); old caches are not deleted
 - **Size:** 6–23 GB depending on format and coverage
 
 ---
@@ -59,13 +60,14 @@ licences; `streetzim/satellite_sources.py`).
 ### Terrain Tiles (`terrain_cache/`)
 
 - **Contents:** Terrain-RGB WebP tiles (lossless) derived from the Copernicus GLO-30 DEM. Without `--low-zoom-world-vrt` (every `streetzim` build, fresh Zimfarm tasks) z <= 9 read a 90 m mosaic of GLO-30 and GLO-90, and GLO-90 fills where GLO-30 has no cell; with it (the production builds) z0–7 read that world DEM and z8+ GLO-30 (`streetzim/terrain.py`)
-- **Structure:** `{z}/{x}/{y}.webp` (zoom 0–12 typical)
+- **Structure:** `{z}/{x}/{y}.webp` (zoom 0–12 typical). Without a world DEM, the zooms below the one the area's low-zoom mosaic fills whole (a very large area only) are 0 m far outside the area, so they are in a folder of that area's own, `lowzoom_<key>_z<N>/{z}/{x}/{y}.webp`, and never shared with a neighbour
 - **Population:** `generate_terrain_tiles()` — downloads DEM sources, builds VRT mosaic, generates terrain-RGB
 - **CLI controls:**
   - `--terrain` — enable terrain tiles
   - `--terrain-zoom N` — max zoom (default: 12)
   - `--terrain-dir PATH` — cache directory (default: `terrain_cache/`)
-- **Reuse detection:** A per-bbox completion marker skips generation only when every tile of the bbox is present and not blank; without a marker, a build given `--low-zoom-world-vrt` samples five max-zoom tiles (corners and centre) and then checks every tile the same way. Missing or blank tiles are regenerated (`generate_terrain_tiles()` in `streetzim/terrain.py`)
+- **Reuse detection:** A per-bbox completion marker skips generation only when every tile of the bbox is present and not blank; without a marker, a build given `--low-zoom-world-vrt` samples five max-zoom tiles (corners and centre) and then checks every tile the same way. Missing or blank tiles are regenerated (`generate_terrain_tiles()` in `streetzim/terrain.py`). Without a world DEM the check after generation makes a tile that is 0 m over land again once, from this area's own mosaic (an older build of a neighbour may have left it); it fails the build only if the tile is still wrong
+- **Seams:** the repair of tile edges reads the whole cache once per area and leaves `SEAMS_z<N>_<key>`; with that marker, or when this build made every tile itself, it is skipped. A tile over a DEM cell that is neither in `dem_sources/` nor known sea is left as it is, with a warning and without the marker: from half its DEM it would come out 0 m
 - **Invalidation:** None — Copernicus DEM data is static
 - **Size:** ~633 GB (includes DEM sources)
 
@@ -99,6 +101,9 @@ licences; `streetzim/satellite_sources.py`).
   - `--wikidata-no-extracts` — skip Wikipedia text (faster, smaller)
 - **Reuse:** Fully incremental — only new Q-IDs are fetched. A world cache (3.15M entries) covers all regional builds.
 - **Invalidation:** None — properties assumed stable. Manually delete entries or bucket files to force re-fetch.
+  One exception: an entry with an area or elevation and no `si_units` was cached before 2026-12, when the number was
+  taken without its unit (hectares, feet and m² read as km² or m). The next build that uses it asks Wikidata for those
+  two again (200 Q-IDs a request), saving every ten minutes; until it is answered (an offline build) the map leaves them out.
 - **Size:** ~1 GB (3,154,441 entries across 90 buckets)
 
 ### Fields Stored Per Entry
@@ -110,6 +115,7 @@ licences; `streetzim/satellite_sources.py`).
 | `population` | `p` | Population count |
 | `area_km2` | `a` | Area in km² |
 | `elevation_m` | `e` | Elevation in meters |
+| `si_units` | — | the two above were converted from their unit |
 | `country` | `c` | Country name |
 | `capital` | `cap` | Capital city |
 | `extract` | `x` | Wikipedia intro (~500 chars) |

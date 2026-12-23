@@ -122,9 +122,9 @@ from streetzim.tiles import (  # noqa: F401
     vendored_maplibre,
 )
 from streetzim.satellite import (  # noqa: F401
+    DEFAULT_QUALITY as SATELLITE_QUALITY,
     download_satellite_tiles,
     satellite_cache_dirs,
-    stitch_satellite_image,
 )
 from streetzim import satellite_sources
 from streetzim import terrain as _terrain
@@ -456,7 +456,8 @@ Known areas: """ + ", ".join(sorted(KNOWN_AREAS.keys())),
                              "centroid, which lands in empty water for "
                              "regions like Hawaii whose bbox includes the "
                              "uninhabited NW Hawaiian Islands. Format: "
-                             "'-157.5,20.7'.")
+                             "--map-center=-157.5,20.7 (with the =, or a "
+                             "negative LON reads as an option).")
     parser.add_argument("--map-zoom", type=int, metavar="Z",
                         help="Override initial map zoom (default = derived "
                              "from bbox extent).")
@@ -835,6 +836,60 @@ def _openzim_options(*, args):
     return stats, zim_illustration, zim_metadata
 
 
+def _parse_map_center(value):
+    """--map-center LON,LAT as [lon, lat]; ValueError when it is not."""
+    parts = value.split(",")
+    if len(parts) != 2:
+        raise ValueError(f"{len(parts)} number(s), not two")
+    lon, lat = (float(x) for x in parts)
+    if not (-90 <= lat <= 90 and -360 <= lon <= 360):
+        raise ValueError(f"latitude {lat:g}, longitude {lon:g} is no place"
+                         + (" (LAT,LON the wrong way round?)" if -90 <= lon <= 90 else ""))
+    return [lon, lat]
+
+
+def _check_inputs(*, args, parser, bbox_str, output_path):
+    """Refuse what would only fail after hours of building: exit 2, one line."""
+    if args.map_center:
+        try:
+            _parse_map_center(args.map_center)
+        except ValueError as e:
+            parser.error(f"--map-center {args.map_center!r} must be 'LON,LAT': {e}")
+    needed = [("--mbtiles", args.mbtiles), ("--search-cache", args.search_cache)]
+    if not args.mbtiles or not args.skip_address_extract or args.routing or args.wikidata:
+        needed.append(("--pbf", args.pbf))
+    if args.bundle_wiki_articles:
+        needed.append(("--wiki-articles-source", args.wiki_articles_source))
+    for flag, path in needed:
+        if path and not os.path.isfile(path):
+            parser.error(f"{flag}: no file {path}")
+    if not args.skip_address_extract:
+        import glob
+        for flag, path in (("--overture-addresses", args.overture_addresses),
+                           ("--overture-places", args.overture_places)):
+            # DuckDB reads them: a pattern or a URL will do too.
+            if path and "://" not in path and not os.path.exists(path) and not glob.glob(path):
+                parser.error(f"{flag}: no file {path}")
+        if args.overture_places and args.url_cache and not os.path.isfile(args.url_cache):
+            # Not an error: without it every site counts as alive.
+            print(f"  WARNING: --url-cache {args.url_cache} does not exist: "
+                  "places with a dead website are kept", flush=True)
+    folder = os.path.dirname(os.path.abspath(output_path))
+    if not os.path.isdir(folder):
+        parser.error(f"--output: no folder {folder}")
+    if not os.access(folder, os.W_OK | os.X_OK):
+        parser.error(f"--output: cannot write in {folder}")
+    if os.path.isdir(output_path):
+        parser.error(f"--output: {output_path} is a folder; name the ZIM file")
+    if not bbox_str:
+        # A projected map's imagery is ready made and taken whole.
+        for flag, asked in (("--satellite", args.satellite and not args.projection),
+                            ("--terrain", args.terrain)):
+            if asked:
+                parser.error(f"{flag} needs --bbox (or an --area that has one): "
+                             "its tiles are made for a box")
+
+
 def _resolve_area(*, args, parser):
     """The area (preset, Geofabrik path, PBF, bbox), map name and output path."""
     # Resolve area configuration
@@ -846,9 +901,8 @@ def _resolve_area(*, args, parser):
     if args.area:
         area_key = args.area.lower().replace(" ", "-")
         if area_key not in KNOWN_AREAS:
-            print(f"Unknown area: {args.area}")
-            print(f"Known areas: {', '.join(sorted(KNOWN_AREAS.keys()))}")
-            sys.exit(1)
+            parser.error(f"--area: unknown area {args.area}; known areas: "
+                         + ", ".join(sorted(KNOWN_AREAS)))
         area = KNOWN_AREAS[area_key]
         geofabrik_path = geofabrik_path or area["geofabrik"]
         bbox_str = bbox_str or area.get("bbox")
@@ -857,14 +911,17 @@ def _resolve_area(*, args, parser):
     if bbox_str:
         # One spelling from here on for a box crossing the antimeridian:
         # unwrapped, east past 180 (streetzim/area.py). Others unchanged.
-        _bb = parse_bbox(bbox_str)
+        try:
+            _bb = parse_bbox(bbox_str)
+            _area.normalize(_bb)             # four numbers that make a box
+        except ValueError as e:
+            parser.error(f"--bbox {bbox_str!r}: {e} (minlon,minlat,maxlon,maxlat; "
+                         "minlon > maxlon for an area across the antimeridian)")
         if _area.crosses(_bb):
             bbox_str = _area.to_str(_bb)
 
     if not pbf_path and not geofabrik_path and not args.mbtiles:
-        print("Error: Must specify --area, --geofabrik, --pbf, or --mbtiles")
-        parser.print_help()
-        sys.exit(1)
+        parser.error("one of --area, --geofabrik, --pbf and --mbtiles is needed")
 
     if not name:
         name = args.area or args.geofabrik or "OpenStreetMap"
@@ -925,7 +982,7 @@ def _layer_options(*, args, bbox_str):
     satellite_quality = args.satellite_quality
     satellite_tile_size = args.satellite_tile_size
     if satellite_quality is None:
-        satellite_quality = 40 if satellite_format == "avif" else 65
+        satellite_quality = SATELLITE_QUALITY[satellite_format]
 
     # Terrain options
     include_terrain = args.terrain
@@ -1448,6 +1505,33 @@ def _build_routing(
     return routing_graph_path
 
 
+def _run_both(*, satellite, terrain):
+    """Run the two steps side by side.
+
+    Each gets an event that is set when the other fails, or on Ctrl-C: the
+    failure is reported when it happens, not when hours of downloads end. Not
+    one event for both: a failing step sets its own for its threads, and the
+    other would be heard first, saying only that it was stopped."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    stops = [threading.Event(), threading.Event()]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        steps = {pool.submit(satellite, stops[0]): "Satellite download",
+                 pool.submit(terrain, stops[1]): "Terrain generation"}
+        try:
+            for step in as_completed(steps):
+                error = step.exception()
+                if error is not None:
+                    print(f"\n    {steps[step]} failed: {error}\n"
+                          "    Stopping the other step...", flush=True)
+                    raise error
+                print(f"    {steps[step]} complete")
+        except BaseException:
+            for stop in stops:
+                stop.set()
+            raise
+
+
 def _satellite_and_terrain(
         *, args, bbox_str, include_routing, include_satellite, include_terrain,
         include_wikidata, satellite_download_zoom, satellite_format, satellite_quality,
@@ -1457,13 +1541,12 @@ def _satellite_and_terrain(
     # These are independent (satellite=I/O-bound, terrain=CPU-bound) so run in parallel
     satellite_dir = None
     terrain_dir = None
-    sat_future = None
-    terrain_future = None
 
     if include_satellite and bbox_str:
         # A cache per source, format and size, so none of them is mixed.
         satellite_dir = satellite_cache_dirs(
-            args.satellite_source, satellite_format, satellite_tile_size)[1]
+            args.satellite_source, satellite_format, satellite_tile_size,
+            satellite_quality)[1]
     if include_terrain and bbox_str:
         terrain_dir = args.terrain_dir or os.path.join(CACHE_DIR, "terrain_cache")
     if getattr(args, "projection", None):
@@ -1488,45 +1571,33 @@ def _satellite_and_terrain(
     # Satellite and terrain come after the Wikidata and routing phases.
     step_sat = 5 + (1 if include_wikidata else 0) + (1 if include_routing else 0)
     if include_satellite and include_terrain and bbox_str:
-        from concurrent.futures import ThreadPoolExecutor as StepPool
         print()
         print(f"[{step_sat}/{total_steps}] Downloading satellite tiles + generating terrain tiles (parallel)...")
-
-        with StepPool(max_workers=2) as step_pool:
-            sat_future = step_pool.submit(
-                download_satellite_tiles, bbox_str, satellite_dir, satellite_download_zoom,
+        _run_both(
+            satellite=lambda stop: download_satellite_tiles(
+                bbox_str, satellite_dir, satellite_download_zoom,
                 sat_format=satellite_format, sat_quality=satellite_quality,
-                tile_size=satellite_tile_size, source=args.satellite_source)
-            terrain_future = step_pool.submit(
-                generate_terrain_tiles, bbox_str, terrain_dir, terrain_max_zoom,
-                low_zoom_world_vrt=getattr(args, "low_zoom_world_vrt", None))
-            # Wait for both — exceptions will be raised on .result()
-            terrain_future.result()
-            print("    Terrain generation complete (satellite download continuing...)")
-            sat_future.result()
-            print("    Satellite download complete")
+                tile_size=satellite_tile_size, source=args.satellite_source, stop=stop),
+            terrain=lambda stop: generate_terrain_tiles(
+                bbox_str, terrain_dir, terrain_max_zoom,
+                low_zoom_world_vrt=getattr(args, "low_zoom_world_vrt", None), stop=stop))
     else:
+        # Neither without a box: _check_inputs.
         if include_satellite:
             print()
             print(f"[{step_sat}/{total_steps}] Downloading satellite tiles...")
-            if not bbox_str:
-                print("    Warning: no bbox specified, skipping satellite tiles")
-            else:
-                download_satellite_tiles(bbox_str, satellite_dir, max_zoom=satellite_download_zoom,
-                                         sat_format=satellite_format, sat_quality=satellite_quality,
-                                         tile_size=satellite_tile_size,
-                                         source=args.satellite_source)
+            download_satellite_tiles(
+                bbox_str, satellite_dir, max_zoom=satellite_download_zoom,
+                sat_format=satellite_format, sat_quality=satellite_quality,
+                tile_size=satellite_tile_size, source=args.satellite_source)
 
         if include_terrain:
             step_terrain = step_sat + (1 if include_satellite else 0)
             print()
             print(f"[{step_terrain}/{total_steps}] Generating terrain tiles...")
-            if not bbox_str:
-                print("    Warning: no bbox specified, skipping terrain tiles")
-            else:
-                generate_terrain_tiles(bbox_str, terrain_dir,
-                    max_zoom=terrain_max_zoom,
-                    low_zoom_world_vrt=getattr(args, "low_zoom_world_vrt", None))
+            generate_terrain_tiles(
+                bbox_str, terrain_dir, max_zoom=terrain_max_zoom,
+                low_zoom_world_vrt=getattr(args, "low_zoom_world_vrt", None))
     return satellite_dir, terrain_dir
 
 
@@ -1564,42 +1635,36 @@ def _verify_terrain(*, args, bbox_str, include_terrain, terrain_dir, terrain_max
         import mercantile
         import math as _math
         bbox_parsed = parse_bbox(bbox_str)
-        # Use buffered VRT for verification — bbox + 1 degree on each side
-        dem_dir_v = os.path.join(terrain_dir, "dem_sources")
-        _bbox_key_v = f"{bbox_parsed[0]:.1f}_{bbox_parsed[1]:.1f}_{bbox_parsed[2]:.1f}_{bbox_parsed[3]:.1f}"
-        vrt_path = os.path.join(dem_dir_v, f"verify_{_bbox_key_v}.vrt")
-        all_tifs_v = []
-        for _lat in range(_math.floor(bbox_parsed[1]) - 1, _math.floor(bbox_parsed[3]) + 2):
-            for _lon in range(_math.floor(bbox_parsed[0]) - 1, _math.floor(bbox_parsed[2]) + 2):
-                _ns = "N" if _lat >= 0 else "S"
-                _ew = "E" if _lon >= 0 else "W"
-                _p = os.path.join(dem_dir_v, f"dem_{_ns}{abs(_lat):02d}_{_ew}{abs(_lon):03d}.tif")
-                if _dem_tif_is_usable(_p):
-                    all_tifs_v.append(_p)
-        if all_tifs_v:
-            import tempfile as _tmpfile
-            with _tmpfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as flist:
-                flist.write('\n'.join(all_tifs_v))
-                flist_path = flist.name
-            try:
-                subprocess.run(
-                    ["gdalbuildvrt", "-overwrite", "-input_file_list", flist_path, vrt_path],
-                    check=True, capture_output=True, text=True,
-                )
-            except FileNotFoundError:
-                # gdalbuildvrt is absent on this host, so this used to skip
-                # verification entirely — the seam repair and the tiny-tile
-                # safety net below have been dead here for months, which is
-                # the same silent-skip that hid the Hispaniola mosaic bug.
-                # Build the VRT ourselves instead.
-                print("    gdalbuildvrt not found; building verification VRT directly")
-                _build_dem_vrt(all_tifs_v, vrt_path)
-            finally:
-                os.unlink(flist_path)
+        # The DEM cells the generator read: bbox + 1 degree on each side, from
+        # the cache every region shares (not --terrain-dir, which holds tiles).
+        dem_dir_v = _terrain.dem_sources_dir()
+        cells = [_terrain._glo30_path(dem_dir_v, *c) for c in plan.glo30_cells]
+        cells = [p for p in cells if _dem_tif_is_usable(p)]
+        vrt_path = os.path.join(dem_dir_v, f"verify_{plan.vrt_key}.vrt")
+        # Tiles can be in a cache whose DEM is not, or not all of it: copied
+        # without it, or a tile folder of its own. From the cells that are
+        # left, a tile is 0 m over the others: such a tile is neither made
+        # again nor called good by them.
+        dem_seen = {}
 
-        if os.path.isfile(vrt_path):
+        def cells_missing(t):
+            return [c for c in _terrain.missing_dem_cells(plan, dem_dir_v, t, t.z, dem_seen)
+                    if c in own_cells]           # the generator read no others
+
+        own_cells = set(plan.glo30_cells)
+        blind = set()                            # tiles left alone for want of DEM
+        if not cells or not _terrain._write_vrt(cells, vrt_path):
+            print(f"    WARNING: no DEM cell of this area in {dem_dir_v}: the terrain "
+                  "tiles are not checked (right for open sea only)")
+        else:
             print("    Verifying terrain tiles (missing + boundary seams)...")
+            # Tiles from before the generator read a halo of cells can hold a
+            # seam where they cross a 1-degree cell edge. They are made again
+            # once per area; the marker says it was done.
+            seams_checked = os.path.join(terrain_dir, plan.seams_marker_name)
+            check_seams = not os.path.isfile(seams_checked)
             repair_tiles = []
+            to_fetch = set()
             for z in range(0, terrain_max_zoom + 1):
                 for t in mercantile.tiles(*bbox_parsed, zooms=z):
                     tile_path = os.path.join(terrain_dir, str(z), str(t.x), f"{t.y}.webp")
@@ -1610,7 +1675,7 @@ def _verify_terrain(*, args, bbox_str, include_terrain, terrain_dir, terrain_max
                         # condemned every legitimate 44-byte ocean tile and
                         # so "repaired" all of Hawaii on every build.
                         needs_regen = True
-                    elif z >= 10:
+                    elif z >= 10 and check_seams:
                         # Check if tile straddles a 1-degree boundary
                         crosses_lon = _math.floor(bounds.west) != _math.floor(bounds.east)
                         crosses_lat = _math.floor(bounds.south) != _math.floor(bounds.north)
@@ -1625,25 +1690,29 @@ def _verify_terrain(*, args, bbox_str, include_terrain, terrain_dir, terrain_max
                         repair_src = _terrain_vrt_for_zoom(
                             z, vrt_path,
                             low_zoom_world_vrt=getattr(args, "low_zoom_world_vrt", None))
+                        gone = cells_missing(t) if repair_src == vrt_path else []
+                        if gone and _terrain_tile_usable(tile_path):
+                            blind.add(t)         # perhaps a seam: better than 0 m
+                            continue
+                        to_fetch.update(gone)
                         repair_tiles.append(
                             (repair_src, t.x, t.y, z, terrain_dir,
                              bounds.west, bounds.south, bounds.east, bounds.north)
                         )
+            if to_fetch:
+                # A tile that is not there at all has to be made.
+                cells += _terrain.fetch_glo30_cells(sorted(to_fetch), dem_dir_v)
+                _terrain._write_vrt(sorted(set(cells)), vrt_path)
+                dem_seen.clear()
             if repair_tiles:
                 print(f"    Repairing {len(repair_tiles)} tiles (missing + boundary)...")
-                # spawn, not fork: _generate_one_terrain_tile keeps its
-                # DEM dataset open in _DEM_HANDLES, and the parent has its
-                # own open (low zooms are rasterised in-process). Forking
-                # would hand four children the SAME GDAL dataset and its
-                # shared file offset, so they would race on seeks and read
-                # each other's blocks.
-                import multiprocessing as _mp
-                _ctx = _mp.get_context("spawn")
-                with _ctx.Pool(min(4, build_cpus())) as pool:
-                    pool.map(_generate_one_terrain_tile, repair_tiles)
+                _terrain.regenerate_tiles(repair_tiles)
                 print(f"    Repaired {len(repair_tiles)} terrain tiles")
             else:
                 print("    Terrain complete — no gaps or boundary issues")
+            if check_seams and not blind:
+                with open(seams_checked, "w") as f:
+                    f.write("1\n")
 
             # Strict post-repair audit: any tile at z>=10 that is both (a)
             # under the blank-size threshold AND (b) decodes to near-zero
@@ -1763,8 +1832,13 @@ def _verify_terrain(*, args, bbox_str, include_terrain, terrain_dir, terrain_max
                         # among 9 (e.g. a tiny island in Bass Strait) isn't
                         # enough — the tile is >80% ocean and writing 0 m
                         # is correct. Threshold = 6/9 (~67% land).
-                        if abs(tile_elev) < 10 and _vrt_land_fraction(bnds) >= 6/9:
-                            still_broken.append((z, t.x, t.y, tile_path))
+                        if abs(tile_elev) < 10:
+                            # A cell that is not there reads 0 m: it can hide
+                            # land from this count, not add any.
+                            if _vrt_land_fraction(bnds) >= 6/9:
+                                still_broken.append((z, t.x, t.y, tile_path))
+                            elif cells_missing(t):
+                                blind.add(t)
             finally:
                 _vrt_handle.close()
             if still_broken:
@@ -1796,6 +1870,11 @@ def _verify_terrain(*, args, bbox_str, include_terrain, terrain_dir, terrain_max
                     )
             else:
                 print("    Terrain audit passed — no blank tiles in bbox")
+            if blind:
+                print(f"    WARNING: {len(blind)} terrain tiles were left as they are, not "
+                      f"checked: {dem_dir_v} lacks DEM cells under them "
+                      "(fetch them with download_dem.py; a cell of open sea has none, "
+                      "and is noted when the terrain is next made)")
 
 
 def _verified_maplibre(*, total_steps):
@@ -1841,13 +1920,7 @@ def _build_map_config(
     if getattr(args, "projection", None):
         center = [0, 0]                # the pole
     if args.map_center:
-        try:
-            lon, lat = (float(x) for x in args.map_center.split(","))
-            center = [lon, lat]
-        except (ValueError, TypeError) as e:
-            raise SystemExit(
-                f"--map-center {args.map_center!r} must be 'LON,LAT': {e}"
-            ) from None
+        center = _parse_map_center(args.map_center)
     if args.map_zoom is not None:
         zoom = args.map_zoom
 
@@ -2000,6 +2073,12 @@ def _write_zim(
         satellite_format=satellite_format,
         terrain_dir=terrain_dir,
         terrain_max_zoom=terrain_max_zoom,
+        # The low zooms of a large area are in a folder of their own. Tiles
+        # made for a projected map (--projection) are all in terrain_dir.
+        terrain_folders=(_terrain.tile_folders(
+            parse_bbox(bbox_str), terrain_max_zoom, terrain_dir,
+            getattr(args, "low_zoom_world_vrt", None))
+            if terrain_dir and bbox_str and not getattr(args, "projection", None) else None),
         zim_workers=args.workers,
         mbtiles_path=mbtiles_path if use_streaming else None,
         tile_count=total_tile_count if use_streaming else None,
@@ -2200,6 +2279,7 @@ def main(argv=None):
 
     bbox_str, geofabrik_path, name, output_path, pbf_path = _resolve_area(
         args=args, parser=parser)
+    _check_inputs(args=args, parser=parser, bbox_str=bbox_str, output_path=output_path)
 
     (include_routing, include_satellite, include_terrain, include_wikidata,
      satellite_download_zoom, satellite_format, satellite_max_zoom, satellite_quality,

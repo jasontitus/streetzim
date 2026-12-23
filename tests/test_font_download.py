@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import itertools
 import sys
 import urllib.error
 from pathlib import Path
@@ -138,3 +139,55 @@ def test_second_build_is_served_from_the_cache(monkeypatch):
         raise OSError("network is unreachable")
     _install(monkeypatch, offline)
     assert coz.generate_sdf_font_glyphs(make_lock()) == first
+
+
+@pytest.mark.parametrize("waived", [False, True])
+def test_a_font_host_that_is_down_is_given_up_on(monkeypatch, waived):
+    """It was asked five times for each of the 768 ranges, with the back-off
+    in between: over 12 minutes to end the same way."""
+    def down(url, n):
+        raise OSError("no route to host")
+    calls = _install(monkeypatch, down)
+    if waived:
+        monkeypatch.setenv("STREETZIM_ALLOW_FONT_ERRORS", "1")
+        assert coz.generate_sdf_font_glyphs(make_lock()) == {}
+        assert len(calls) == len(STACKS) * (len(RANGES) - 1)   # each still asked for
+    else:
+        with pytest.raises(SystemExit, match=r"failed to download.*no route to host"):
+            coz.generate_sdf_font_glyphs(make_lock())
+    # 16 at a time: those under way when the 32nd fails finish their retries
+    assert sum(n > 1 for n in calls.values()) <= 32 + 16 * 4
+
+
+def test_a_font_host_that_is_down_still_leaves_the_cached_ranges(monkeypatch):
+    _install(monkeypatch, lambda url, n: _Resp(content(url)))
+    lock = make_lock()
+    last = {s: {r: h for r, h in rs.items() if int(r.split("-")[0]) >= 32768}
+            for s, rs in lock["fonts"]["ranges"].items()}
+    coz.generate_sdf_font_glyphs({"fonts": {**lock["fonts"], "ranges": last}})
+
+    def down(url, n):
+        raise OSError("no route to host")
+    _install(monkeypatch, down)
+    monkeypatch.setenv("STREETZIM_ALLOW_FONT_ERRORS", "1")
+    fonts = coz.generate_sdf_font_glyphs(make_lock())
+    assert set(fonts) == {(s, r) for s, rs in last.items() for r in rs}
+
+
+def test_a_font_host_that_comes_back_is_asked_as_before(monkeypatch):
+    """Down for a moment, then failing now and then: every later range had one
+    try, and a fifth of the glyphs were missing."""
+    monkeypatch.setenv("STREETZIM_ALLOW_FONT_ERRORS", "1")
+    asked = itertools.count()
+
+    def behaviour(url, n):
+        nth = next(asked)
+        if nth < 200 or (n == 1 and nth % 5 == 0):      # a second try always works
+            raise OSError("blip")
+        return _Resp(content(url))
+
+    _install(monkeypatch, behaviour)
+    got = coz.generate_sdf_font_glyphs(make_lock())
+    want = len(STACKS) * (len(RANGES) - 1)
+    # Lost: what was asked for while the host was down, and the few under way.
+    assert want - 200 < len(got) and want - len(got) < 100

@@ -21,8 +21,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from cloud import validate_zim  # noqa: E402
 from cloud.validate_zim import (  # noqa: E402
-    SEARCH_LEAF_FAIL_MB, SEARCH_MANIFEST_FAIL_MB, _chk_category_index,
+    SEARCH_LEAF_FAIL_MB, SEARCH_MANIFEST_FAIL_MB, _chk_category_shards,
     _chk_search_data_sizes,
 )
 
@@ -216,6 +217,9 @@ def _cat_arc(manifest, present):
                 return super().get_entry_by_path("category-index/manifest.json")
             raise KeyError(path)
 
+        def has_entry_by_path(self, path):
+            return path in present
+
     a = _A(_manifest({"x": 1}))
     a._blobs["category-index/manifest.json"] = json.dumps(
         manifest, separators=(",", ":")).encode()
@@ -234,7 +238,7 @@ def _place_manifest(shards):
 
 
 def test_sharded_place_with_all_shards_present_passes():
-    status, _ = _chk_category_index(_cat_arc(
+    status, _ = _chk_category_shards(_cat_arc(
         _place_manifest(_place_shards()),
         {"category-index/place-g000.json", "category-index/place-g001.json"}))
     assert status == "pass"
@@ -243,17 +247,43 @@ def test_sharded_place_with_all_shards_present_passes():
 def test_sharded_place_with_a_missing_shard_fails():
     # Otherwise the manifest declares shards, every other check passes, and
     # the Find page silently stops naming the nearest city.
-    status, detail = _chk_category_index(_cat_arc(
+    status, detail = _chk_category_shards(_cat_arc(
         _place_manifest(_place_shards()), {"category-index/place-g000.json"}))
     assert status == "fail"
     assert "place-g001.json" in detail
 
 
 def test_sharded_place_declaring_no_shards_fails():
-    status, detail = _chk_category_index(_cat_arc(
+    status, detail = _chk_category_shards(_cat_arc(
         _place_manifest({"label": "place", "count": 10, "bytes": 10}), set()))
     assert status == "fail"
     assert "no shards" in detail
+
+
+def _populated(monkeypatch, arc):
+    """validate's results for ``arc`` with every other check's outcome
+    ignored: {name: (severity, status)}."""
+    monkeypatch.setenv("STREETZIM_SKIP_ZIMCHECK", "1")
+    results: list = []
+    validate_zim._populate_results(results, arc, "x.zim", False)
+    return {r.name: (r.severity, r.status) for r in results}
+
+
+def test_a_missing_shard_blocks_the_release_and_a_big_category_file_does_not(monkeypatch):
+    got = _populated(monkeypatch, _cat_arc(
+        _place_manifest(_place_shards()), {"category-index/place-g000.json"}))
+    assert ("error", "fail") in (got.get("category_shards"), got["category_index"])
+
+    arc = _cat_arc({"total": 1, "categories": {"place": 1}}, {"category-index/place.json"})
+    real = arc.get_entry_by_path
+
+    def sized(path):
+        e = real(path)
+        if path.endswith("place.json"):
+            e._item.size = 109_000_000           # china's
+        return e
+    arc.get_entry_by_path = sized
+    assert _populated(monkeypatch, arc)["category_index"] == ("warn", "fail")
 
 
 def test_unparseable_manifest_fails():

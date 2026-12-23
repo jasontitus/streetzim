@@ -5,11 +5,15 @@ in the three viewer files.
 This is the structural half of the slot regression suite: it hashes every
 blob in both archives and reports any path that was added, dropped, or whose
 bytes changed. Anything beyond index.html / places.html / routing-worker.js
-is a bug in the slot mechanism.
+is a bug in the slot mechanism (the metadata and Kiwix's indexes are entries
+too). So is a bad checksum, a moved main page, or a viewer file served as
+another type.
+Exit 0 when only the viewer files' bytes differ, else 1.
 
 Usage:
     python3 cloud/verify_slot_integrity.py <source.zim> <slotted.zim>
 """
+import argparse
 import hashlib
 import sys
 from libzim.reader import Archive
@@ -49,7 +53,13 @@ def inventory(path):
 
 
 def main():
-    src_path, dst_path = sys.argv[1], sys.argv[2]
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("source", help="the ZIM before")
+    ap.add_argument("slotted", help="the ZIM after")
+    args = ap.parse_args()
+    src_path, dst_path = args.source, args.slotted
+    problems = []
     sa, src, smeta = inventory(src_path)
     da, dst, dmeta = inventory(dst_path)
 
@@ -57,7 +67,10 @@ def main():
     print(f"  articles     src={sa.article_count:<7} slotted={da.article_count}")
     print(f"  fulltext idx src={sa.has_fulltext_index:<7} slotted={da.has_fulltext_index}")
     print(f"  title idx    src={sa.has_title_index:<7} slotted={da.has_title_index}")
-    print(f"  checksum ok  src={sa.check():<7} slotted={da.check()}")
+    dst_sound = da.check()
+    print(f"  checksum ok  src={sa.check():<7} slotted={dst_sound}")
+    if not dst_sound:
+        problems.append("the checksum is wrong")
     # Navigation entry points: if the main page moves or a redirect chain
     # breaks, Kiwix opens a blank book and every other test still passes.
     def mainp(arc):
@@ -68,13 +81,23 @@ def main():
             return m.path
         except Exception as ex:
             return f"ERR {ex}"
-    print(f"  main entry   src={mainp(sa):<20} slotted={mainp(da)}")
+    src_main, dst_main = mainp(sa), mainp(da)
+    print(f"  main entry   src={src_main:<20} slotted={dst_main}")
+    if src_main != dst_main:
+        problems.append("the main page moved")
     print(f"  uuid         src={str(sa.uuid)[:8]}  slotted={str(da.uuid)[:8]}")
 
     added = sorted(set(dst) - set(src))
     dropped = sorted(set(src) - set(dst))
     changed = sorted(p for p in (set(src) & set(dst)) if src[p] != dst[p])
     unexpected = [p for p in changed if p not in VIEWER]
+    for what, paths in (("added", added), ("dropped", dropped), ("changed unexpectedly", unexpected)):
+        if paths:
+            problems.append(f"{len(paths)} entries {what}")
+    for p in sorted(VIEWER & set(changed)):
+        s, d = src[p], dst[p]
+        if s[0] != d[0] or (s[0] == "blob" and s[3] != d[3]):
+            problems.append(f"{p} is served as another type")
 
     print(f"\n  added:   {len(added)}  {added[:4]}")
     print(f"  dropped: {len(dropped)}  {dropped[:4]}")
@@ -95,11 +118,13 @@ def main():
     meta_diff = {k for k in set(smeta) | set(dmeta) if smeta.get(k) != dmeta.get(k)}
     print(f"\n  metadata keys differing: {sorted(meta_diff) or 'none'}")
 
-    ok = not added and not dropped and not unexpected
-    print(f"\n  RESULT: {'PASS - only viewer files differ' if ok else 'FAIL'}")
+    if meta_diff:
+        problems.append(f"metadata changed: {', '.join(sorted(meta_diff))}")
+
+    print(f"\n  RESULT: {'FAIL - ' + '; '.join(problems) if problems else 'PASS - only viewer files differ'}")
     if unexpected:
         print(f"    unexpected changes: {unexpected[:10]}")
-    return 0 if ok else 1
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

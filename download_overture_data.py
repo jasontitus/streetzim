@@ -55,7 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from xml.etree import ElementTree
 
 # Run as a script from the repository root, which is then on sys.path.
-from streetzim.overture import KV_RELEASE, duckdb_connect, parquet_release
+from streetzim.overture import KV_RELEASE, duckdb_connect, parquet_complete, parquet_release
 
 OVERTURE_BUCKET = "overturemaps-us-west-2"
 OVERTURE_S3_BUCKET = f"s3://{OVERTURE_BUCKET}"
@@ -419,14 +419,17 @@ def download_overture(theme: str, bbox: str, release: str, out_path: str,
 
     `release` may be `latest`; the resolved name is printed and stored in
     the parquet's key-value metadata. Returns the output path. Skips the
-    download if `out_path` already exists and is non-empty — callers
+    download if `out_path` is a whole parquet file already — callers
     guarantee uniqueness via release + bbox hashing in the filename, so
-    "exists" implies "up to date".
+    "exists" implies "up to date". It is written beside `out_path` and moved
+    there when complete.
     """
     if theme not in SUPPORTED_THEMES:
         raise ValueError(f"Unsupported theme: {theme!r}. Try one of {sorted(SUPPORTED_THEMES)}")
 
-    if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+    if os.path.exists(out_path) and not parquet_complete(out_path):
+        print(f"  {out_path} is cut short (an interrupted download): downloading it again")
+    elif os.path.exists(out_path):
         rec = parquet_release(out_path)
         print(f"  Cached: {out_path} ({os.path.getsize(out_path) / 1024 / 1024:.1f} MB"
               f"{', release ' + rec if rec else ''})")
@@ -485,12 +488,18 @@ def download_overture(theme: str, bbox: str, release: str, out_path: str,
         available = {r[0] for r in con.execute(
             f"DESCRIBE SELECT * FROM read_parquet({probe})").fetchall()}
         columns = theme_columns(spec, available)
-    sql = overture_sql(columns, source, box, out_path,
+    part = f"{out_path}.{os.getpid()}.part"
+    sql = overture_sql(columns, source, box, part,
                        kv_metadata={KV_RELEASE: resolved})
     print(f"  Downloading Overture {theme} for bbox={bbox} (release {resolved}, {transport})...")
-    con.execute(sql)
-    size_mb = os.path.getsize(out_path) / 1024 / 1024
-    rows = con.execute(f"SELECT COUNT(*) FROM read_parquet('{out_path}')").fetchone()[0]
+    try:
+        con.execute(sql)
+        size_mb = os.path.getsize(part) / 1024 / 1024
+        rows = con.execute(f"SELECT COUNT(*) FROM read_parquet('{part}')").fetchone()[0]
+        os.replace(part, out_path)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
     print(f"    → {out_path} ({size_mb:.1f} MB, {rows} rows, release {resolved})")
     return out_path
 

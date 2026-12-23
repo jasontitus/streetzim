@@ -61,6 +61,22 @@ KV_RELEASE = "overture_release"
 _RELEASE_IN_NAME = re.compile(r"-(\d{4}-\d{2}-\d{2}\.\d+)\.parquet$")
 
 
+def parquet_complete(path: str) -> bool:
+    """`path` is a whole parquet file: the magic number at both ends, and a
+    footer that fits between them. One whose writer was killed has no footer,
+    and is of no use to any reader."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            start = f.read(4)
+            f.seek(max(0, size - 8))
+            end = f.read(8)
+    except OSError:
+        return False
+    return (size >= 12 and start == b"PAR1" and end[4:] == b"PAR1"
+            and int.from_bytes(end[:4], "little") <= size - 12)
+
+
 def parquet_release(path: str) -> str | None:
     """The release recorded in the parquet's key-value metadata, or None
     (older downloads, other writers, unreadable file)."""

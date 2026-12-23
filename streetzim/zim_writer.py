@@ -282,12 +282,12 @@ def _neighbour_tier(feat, names, folded_names, cells, lookup, folded, link):
     folded key there is ambiguous. A tile's point of an OSM node is within
     a metre of it, but a cell is 11 m: Zurich's record (47.37445075) is in
     cell 473745, its node (47.3744489) in 473744. A building's POI is the
-    mean of its ring in the tile, its key here a corner of it (the closed
-    way's middle vertex). Taken from the 8 cells around only, but checked
-    against the 16 beyond them too: another object of the name and sort
-    there that links another article (the castle of Monolithos, two cells
-    from a ruin of its name tagged with the village; a second "Kaplica
-    grobowa") leaves the record with none."""
+    mean of its ring in the tile, its keys here that of its ring in OSM and
+    a corner (the closed way's middle vertex). Taken from the 8 cells
+    around only, but checked against the 16 beyond them too: another object
+    of the name and sort there that links another article (the castle of
+    Monolithos, two cells from a ruin of its name tagged with the village;
+    a second "Kaplica grobowa") leaves the record with none."""
     want = neighbour_kinds(feat)
     if not want:
         return None, TIER_NONE
@@ -1084,6 +1084,7 @@ def _create_zim(
     satellite_format="webp",
     terrain_dir=None,
     terrain_max_zoom=None,
+    terrain_folders=None,
     zim_workers=None,
     bbox=None,
     wikidata_data=None,
@@ -1271,7 +1272,6 @@ def _create_zim(
     if zim_builder != "manifest" or zim_workers is not None:
         creator.config_nbworkers(num_workers)
     creator.set_mainpath("index.html")
-    has_wikidata = bool(wikidata_data)      # as map-config's hasWikidata
     if search_features and not isinstance(search_features, str):
         # An in-memory feature list: its admin areas' tags join the wiki
         # lookup here, so their articles are bundled like the rest (for a
@@ -1308,6 +1308,7 @@ def _create_zim(
                            satellite_format=satellite_format,
                            terrain_dir=terrain_dir,
                            terrain_max_zoom=terrain_max_zoom,
+                           terrain_folders=terrain_folders,
                            terrain_min_zoom=int((map_config or {}).get("terrainMinZoom") or 0),
                            bbox=bbox)
         _add_font_glyphs(creator, MapItem, fonts=fonts)
@@ -1317,6 +1318,10 @@ def _create_zim(
                                       max_zoom=max_zoom,
                                       wikidata_cache=wikidata_cache,
                                       wikidata_selection=wikidata_selection)
+        has_wikidata = bool(wikidata_data)
+        if not has_wikidata and map_config.get("hasWikidata"):
+            # Fetched, but no place in this area's tiles has an entry.
+            map_config = {k: v for k, v in map_config.items() if k != "hasWikidata"}
         _bundled_set = _add_wiki_articles(
             creator, MapItem, wiki_cross_refs=wiki_cross_refs, lang=_lang,
             bundle_wiki_articles=bundle_wiki_articles,
@@ -2019,8 +2024,11 @@ def _bbox_columns(z, bbox):
     return out
 
 
-def _add_raster_layers(creator, MapItem, *, satellite_dir, satellite_max_zoom, satellite_format, terrain_dir, terrain_max_zoom, bbox, terrain_min_zoom=0):
-    """Satellite and terrain raster tiles from their on-disk caches."""
+def _add_raster_layers(creator, MapItem, *, satellite_dir, satellite_max_zoom, satellite_format, terrain_dir, terrain_max_zoom, bbox, terrain_min_zoom=0, terrain_folders=None):
+    """Satellite and terrain raster tiles from their on-disk caches.
+
+    `terrain_folders`: {zoom: [(folder, box), ...]} for the terrain zooms that
+    are not in terrain_dir (streetzim.terrain.tile_folders)."""
     # Build bbox tile filter if bbox is provided (shared cache may have tiles from other areas)
     def _tile_in_bbox(z, x, y, bbox_coords):
         """Check if tile (z,x,y) overlaps with bbox. Uses mercantile for accuracy."""
@@ -2032,7 +2040,7 @@ def _add_raster_layers(creator, MapItem, *, satellite_dir, satellite_max_zoom, s
                    for minlon, minlat, maxlon, maxlat in _area.split(bbox_coords))
 
     def _add_raster_tiles(source_dir, zim_prefix, max_zoom, label, ext="webp",
-                          mimetype="image/webp", min_zoom=0):
+                          mimetype="image/webp", min_zoom=0, folders=None):
         """Walk a tile cache dir and add tiles to ZIM, filtering by bbox."""
         _t0 = time.time()
         count = 0
@@ -2044,11 +2052,18 @@ def _add_raster_layers(creator, MapItem, *, satellite_dir, satellite_max_zoom, s
         aliaser = TileAliaser(creator)
         clip = _clip.active()
         clipped = 0
-        for z in range(min_zoom, max_zoom + 1):
-            z_dir = os.path.join(source_dir, str(z))
+        # One pass per folder of a zoom. The sides of the antimeridian can
+        # share a tile (z0 is the whole world); it is added once.
+        passes = [(z, folder, box, len(at_zoom) > 1)
+                  for z in range(min_zoom, max_zoom + 1)
+                  for at_zoom in [(folders or {}).get(z) or [(source_dir, bbox)]]
+                  for folder, box in at_zoom]
+        added = set()
+        for z, folder, box, shared in passes:
+            z_dir = os.path.join(folder, str(z))
             if not os.path.isdir(z_dir):
                 continue
-            columns = _bbox_columns(z, bbox) if bbox else None
+            columns = _bbox_columns(z, box) if box else None
             for x_name in sorted(os.listdir(z_dir)):
                 try:
                     x = int(x_name)
@@ -2073,12 +2088,16 @@ def _add_raster_layers(creator, MapItem, *, satellite_dir, satellite_max_zoom, s
                         y = int(fname[:-strip_len])
                     except ValueError:
                         continue
-                    if bbox and not _tile_in_bbox(z, x, y, bbox):
+                    if box and not _tile_in_bbox(z, x, y, box):
                         skipped += 1
                         continue
                     if clip is not None and not clip.keeps_tile(z, x, y):
                         clipped += 1
                         continue
+                    if shared:
+                        if (z, x, y) in added:
+                            continue
+                        added.add((z, x, y))
                     fpath = os.path.join(x_dir, fname)
                     # A zero-byte cache file is a download that wrote
                     # nothing. Adding it produces a ZIM entry with no
@@ -2153,7 +2172,7 @@ def _add_raster_layers(creator, MapItem, *, satellite_dir, satellite_max_zoom, s
         # From the zoom the viewer starts at (map-config terrainMinZoom): a
         # shared cache can hold lower tiles made for other areas.
         _add_raster_tiles(terrain_dir, "terrain", max_tz, "Terrain",
-                          min_zoom=terrain_min_zoom)
+                          min_zoom=terrain_min_zoom, folders=terrain_folders)
 
 
 def _add_font_glyphs(creator, MapItem, *, fonts):
@@ -2177,6 +2196,11 @@ def _add_font_glyphs(creator, MapItem, *, fonts):
                 data,
             ))
         _sp.set_note(f"{len(fonts)} entries")
+
+
+# Up to this many Wikidata entries of an extract may have no labelled place
+# among them. A town has hundreds, and some are always in the tiles.
+WIKIDATA_FEW = 50
 
 
 def _add_wikidata(creator, MapItem, *, tiles, mbtiles_path, bbox, wikidata_data, max_zoom,
@@ -2220,6 +2244,7 @@ def _add_wikidata(creator, MapItem, *, tiles, mbtiles_path, bbox, wikidata_data,
             print("    Scanning tiles for Wikidata Q-IDs in bbox...")
             import mapbox_vector_tile as _mvt
             bbox_qids = set()
+            scanned = 0
             _qclip = _clip.active()
             for _z, _x, _y, data in _tile_src:
                 if _qclip is not None and not _qclip.keeps_tile(_z, _x, _y):
@@ -2230,10 +2255,16 @@ def _add_wikidata(creator, MapItem, *, tiles, mbtiles_path, bbox, wikidata_data,
                         tile_data = gzip.decompress(data)
                     except Exception:
                         continue
+                if b"wikidata" not in tile_data:
+                    # A tile spells out the names of its properties. Decoding
+                    # takes some 50 ms for a town's, and most have no such tag.
+                    scanned += 1
+                    continue
                 try:
                     decoded = _mvt.decode(tile_data, y_coord_down=True)
                 except Exception:
                     continue
+                scanned += 1
                 for layer in decoded.values():
                     for feat in layer.get("features", []):
                         qid = (feat.get("properties") or {}).get("wikidata", "")
@@ -2246,24 +2277,43 @@ def _add_wikidata(creator, MapItem, *, tiles, mbtiles_path, bbox, wikidata_data,
                 # Read every tile Q-ID in one pass, not the edge ones
                 # appended: the cache's order, so the chunks are byte for
                 # byte what loading the whole cache made.
-                from wikidata_cache import load_cache_for_zim
+                from wikidata_cache import load_cache, load_cache_for_zim, refetch_units
+                refetch_units(load_cache(wikidata_cache, qids=edge_qids), cache_dir=wikidata_cache)
                 in_tiles = load_cache_for_zim(wikidata_cache, qids=bbox_qids) or {}
                 print(f"    {len(set(in_tiles) - set(wikidata_data))} of {len(edge_qids)} "
                       f"Q-IDs in tiles past the extract's edge are cached; added")
                 wikidata_data = in_tiles
             filtered = {qid: data for qid, data in wikidata_data.items() if qid in bbox_qids}
             print(f"    Filtered Wikidata: {len(filtered)} entries in bbox "
-                  f"(from {len(wikidata_data)} total, scanned z{_scan_z})")
-            if not filtered and wikidata_data:
-                # Zero is never right for a populated region: it means the
-                # scan looked at a zoom this build does not contain, or the
-                # tiles carry no wikidata tags at all. Keeping the full set
-                # is wasteful; shipping none breaks every POI panel while
-                # map-config still says hasWikidata. Fail loudly instead.
+                  f"(from {len(wikidata_data)} total, scanned {scanned} z{_scan_z} tiles)")
+            if not scanned:
+                # The scan looked at a zoom this build does not contain, or
+                # at tiles it cannot read. Keeping the full set is wasteful;
+                # shipping none would leave every place panel empty. Fail
+                # loudly instead.
                 raise SystemExit(
-                    f"FATAL: Wikidata bbox filter matched 0 of {len(wikidata_data)} "
-                    f"entries scanning z{_scan_z}. Shipping this would leave every "
-                    f"place panel empty. Check that the build has z{_scan_z} tiles.")
+                    f"FATAL: Wikidata bbox filter found no z{_scan_z} tile to scan "
+                    f"for {len(wikidata_data)} entries. Shipping this would leave "
+                    f"every place panel empty. Check that the build has z{_scan_z} tiles.")
+            if not filtered:
+                # A small area whose few tagged objects are no labelled places
+                # (a boundary, a road): right, there is nothing to show. Not
+                # so of many: then the tiles have lost the tag. A whole cache,
+                # not the extract's own (no selection), says nothing about a
+                # few tiles.
+                if not (len(wikidata_data) <= WIKIDATA_FEW
+                        or (wikidata_selection is None and scanned <= 4)):
+                    raise SystemExit(
+                        f"FATAL: none of {len(wikidata_data)} Wikidata entries is in the "
+                        f"area's {scanned} z{_scan_z} tiles"
+                        + ("" if bbox_qids else ", and no tile has a wikidata tag")
+                        + ". Shipping this would leave every place panel empty. Were the "
+                        "tiles made with this builder's profile (resources/tilemaker), for "
+                        "this area? To build without Wikidata, leave out --wikidata.")
+                print(f"    WARNING: none of the {len(wikidata_data)} Wikidata entries "
+                      f"is in the area's {scanned} tiles: building without Wikidata",
+                      flush=True)
+                return {}
             wikidata_data = filtered
 
         if _tile_src is None and len(wikidata_data) > 100_000:

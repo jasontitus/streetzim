@@ -104,11 +104,16 @@ def test_cached_or_failed_sources_are_reported_correctly(
     import time
     monkeypatch.setattr(time, 'sleep', lambda seconds: None)
     bbox = '-60,-30,60,30'
-    count = satellite.download_satellite_tiles(bbox, str(out), max_zoom=max_zoom,
-                                             sat_format='webp', tile_size=tile_size)
+    if missing:
+        with pytest.raises(satellite.SatelliteSourceError, match='no tile could be fetched'):
+            satellite.download_satellite_tiles(bbox, str(out), max_zoom=max_zoom,
+                                               sat_format='webp', tile_size=tile_size)
+        count = 0
+    else:
+        count = satellite.download_satellite_tiles(bbox, str(out), max_zoom=max_zoom,
+                                                   sat_format='webp', tile_size=tile_size)
     log = capsys.readouterr().out
     if missing:
-        assert count == 0
         assert not list(out.rglob('*.webp'))
         assert 'holes in imagery' in log
         assert '(0 cached)' in log

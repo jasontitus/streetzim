@@ -21,12 +21,14 @@ import builtins
 import functools
 import gzip
 import json
+import math
 import multiprocessing
 import os
 import sqlite3
 import time
 
 from streetzim.cpus import build_cpus
+from streetzim.workers import WorkerPool, exit_with_parent
 
 # Line-buffered like create_osm_zim's logging, so progress shows up live in
 # build logs.
@@ -44,7 +46,6 @@ def tile_to_lnglat(z, x, y, px, py, extent=4096):
     Returns:
         (longitude, latitude) tuple
     """
-    import math
     n = 2.0 ** z
     lon = (x + px / extent) / n * 360.0 - 180.0
     lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * (y + py / extent) / n)))
@@ -293,7 +294,6 @@ def build_location_index(mbtiles_path):
 
 
     import mapbox_vector_tile
-    import math
 
     places = []  # [(lat, lon, name, class)]
 
@@ -387,11 +387,12 @@ def build_location_index(mbtiles_path):
         best = None
         best_dist = float("inf")
         cell_lat, cell_lon = int(lat), int(lon)
+        k = math.cos(math.radians(lat))      # as _assign_location_batch
         # Search 5x5 grid neighborhood (handles items near cell boundaries)
         for dlat in range(-2, 3):
             for dlon in range(-2, 3):
                 for plat, plon, name in grid.get((cell_lat + dlat, cell_lon + dlon), []):
-                    d = (plat - lat) ** 2 + (plon - lon) ** 2
+                    d = (plat - lat) ** 2 + ((plon - lon) * k) ** 2
                     if d < best_dist:
                         best_dist = d
                         best = name
@@ -407,9 +408,10 @@ def build_location_index(mbtiles_path):
     def _nearest_linear(lat, lon, items):
         best = None
         best_dist = float("inf")
+        k = math.cos(math.radians(lat))      # as _assign_location_batch
         for plat, plon, name in items:
             dlat = plat - lat
-            dlon = plon - lon
+            dlon = (plon - lon) * k
             d = dlat * dlat + dlon * dlon
             if d < best_dist:
                 best_dist = d
@@ -678,6 +680,7 @@ _place_grid = None
 
 
 def _init_location_worker(grid_dict):
+    exit_with_parent()
     global _place_grid
     _place_grid = grid_dict
 
@@ -691,12 +694,16 @@ def _assign_location_batch(batch):
             continue
         gx = int(f["lon"] * 2)
         gy = int(f["lat"] * 2)
+        # A degree of longitude is this much of one of latitude here: half
+        # at 60 N, where the raw degrees named a town 11 km north over one
+        # 8 km east.
+        k = math.cos(math.radians(f["lat"]))
         best_name = None
         best_dist = float("inf")
         for dx in range(-1, 2):
             for dy in range(-1, 2):
                 for p in _place_grid.get((gx + dx, gy + dy), []):
-                    d = (p["lat"] - f["lat"]) ** 2 + (p["lon"] - f["lon"]) ** 2
+                    d = (p["lat"] - f["lat"]) ** 2 + ((p["lon"] - f["lon"]) * k) ** 2
                     if d < best_dist:
                         best_dist = d
                         best_name = p["name"]
@@ -764,7 +771,6 @@ def near_duplicate_clusters(points, metres=NEAR_DUP_M):
     sorted by position are taken in turn, and each not yet taken gathers
     the untaken within ``metres`` of it. Deterministic whatever the input
     order."""
-    import math
     from collections import defaultdict
     cell = metres / 111_320.0                     # degrees of latitude
     by_group = defaultdict(list)
@@ -804,7 +810,6 @@ def near_duplicate_clusters(points, metres=NEAR_DUP_M):
 
 def central_member(members):
     """The member of a cluster nearest its mean (ties: the lowest index)."""
-    import math
     k = math.cos(math.radians(members[0][2]))
     mlat = sum(q[2] for q in members) / len(members)
     mlon = sum(q[3] for q in members) / len(members)
@@ -1053,8 +1058,7 @@ def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None):
 
             processed = 0
             total_features = 0
-            ctx = multiprocessing.get_context("spawn")
-            with ctx.Pool(num_workers) as pool:
+            with WorkerPool(num_workers) as pool:
                 for _output_file, batch_count, batch_feats in pool.imap_unordered(
                     _process_tile_partition, partitions
                 ):
@@ -1136,8 +1140,7 @@ def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None):
         chunk_size = max(1, total_tiles // (num_workers * 4))
         processed = 0
 
-        ctx = multiprocessing.get_context("spawn")
-        with ctx.Pool(num_workers) as pool:
+        with WorkerPool(num_workers) as pool:
             for batch_features in pool.imap_unordered(
                 _process_tile_for_search,
                 tile_iter,
@@ -1302,7 +1305,6 @@ STREET_MERGE_MAX_GROUP = 2000  # same name + same place above this: leave as is
 
 
 def _km(a_lat, a_lon, b_lat, b_lon):
-    import math
     kx = 111.32 * math.cos(math.radians((a_lat + b_lat) / 2))
     return math.hypot((a_lat - b_lat) * 111.32, (a_lon - b_lon) * kx)
 
@@ -1322,7 +1324,6 @@ def merge_street_records(records):
     their order. The location label keeps same-named streets in neighbouring
     places apart.
     """
-    import math
     n = len(records)
     if n < 2:
         return list(records)

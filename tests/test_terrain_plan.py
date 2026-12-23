@@ -260,7 +260,15 @@ def _write(path, e):
     Image.fromarray(rgb).save(path, "WEBP", lossless=True)
 
 
-def test_the_audit_fails_a_tile_that_lost_land(tmp_path, fake_dem, monkeypatch, capsys):
+@pytest.fixture
+def no_remake(monkeypatch):
+    """The audit's second try changes nothing: what it finds is what the
+    generator would make again."""
+    monkeypatch.setattr(T, "regenerate_tiles", lambda tiles: None)
+
+
+def test_the_audit_fails_a_tile_that_lost_land(tmp_path, fake_dem, no_remake,
+                                               monkeypatch, capsys):
     dest, plan = _build(tmp_path)
     _, tile = _tile(dest, 9)
     _zero(tile, slice(128, None))
@@ -273,7 +281,7 @@ def test_the_audit_fails_a_tile_that_lost_land(tmp_path, fake_dem, monkeypatch, 
     assert "TERRAIN_BLANK_TOLERATE=1" in capsys.readouterr().out
 
 
-def test_one_disagreeing_point_is_not_lost_land(tmp_path, fake_dem):
+def test_one_disagreeing_point_is_not_lost_land(tmp_path, fake_dem, no_remake):
     # A coastline can put one sample point on 0 m next to land; it takes 3.
     dest, plan = _build(tmp_path)
     _, tile = _tile(dest, 9)
@@ -286,7 +294,7 @@ def test_one_disagreeing_point_is_not_lost_land(tmp_path, fake_dem):
         T.audit_terrain(plan, str(dest))
 
 
-def test_an_edge_tile_above_z9_is_held_to_its_mosaic(tmp_path, fake_dem):
+def test_an_edge_tile_above_z9_is_held_to_its_mosaic(tmp_path, fake_dem, no_remake):
     dest, plan = _build(tmp_path)
     t, tile = _tile(dest, 10)
     b = mercantile.bounds(t)
@@ -298,7 +306,8 @@ def test_an_edge_tile_above_z9_is_held_to_its_mosaic(tmp_path, fake_dem):
         T.audit_terrain(plan, str(dest))
 
 
-def test_the_audit_fails_an_interior_blank_tile_by_the_size_rule(tmp_path, fake_dem):
+def test_the_audit_fails_an_interior_blank_tile_by_the_size_rule(tmp_path, fake_dem,
+                                                                 monkeypatch):
     dest, plan = _build(tmp_path)
     t, tile = _tile(dest, 10)
     zero = np.zeros((256, 256, 3), "uint8")
@@ -307,7 +316,8 @@ def test_the_audit_fails_an_interior_blank_tile_by_the_size_rule(tmp_path, fake_
     assert os.path.getsize(tile) < 500
     dem = rasterio.open(os.path.join(T.dem_sources_dir(), f"mosaic_{plan.vrt_key}.vrt"))
     assert T._blank_over_land(str(tile), t, dem)
-    with pytest.raises(RuntimeError, match="over land"):
+    with monkeypatch.context() as m, pytest.raises(RuntimeError, match="over land"):
+        m.setattr(T, "regenerate_tiles", lambda tiles: None)
         T.audit_terrain(plan, str(dest))
     # A missing tile is made again by the audit's repair pass.
     tile.unlink()
@@ -315,7 +325,7 @@ def test_the_audit_fails_an_interior_blank_tile_by_the_size_rule(tmp_path, fake_
     assert _elev(tile).min() > 200
 
 
-def test_a_zeroed_tile_below_sea_level_is_caught(tmp_path, fake_dem):
+def test_a_zeroed_tile_below_sea_level_is_caught(tmp_path, fake_dem, no_remake):
     # The Caspian case: a real DEM at -30 m, a tile that says 0 m.
     level = fake_dem[3]
     for cell in [(49, 5), (49, 6), (49, 7), (50, 5), (50, 6), (50, 7)]:
@@ -375,14 +385,15 @@ def test_z9_is_audited_against_the_low_zoom_mosaic(tmp_path, fake_dem, monkeypat
 BIG = "5.6,49.3,7.0,50.1"      # z5-z9, capped at the z7 squares, one inner z9 tile
 
 
-def test_a_capped_build_passes_and_holds_inner_low_tiles_to_the_dem(tmp_path, fake_dem):
+def test_a_capped_build_passes_and_holds_inner_low_tiles_to_the_dem(tmp_path, fake_dem,
+                                                                    no_remake):
     dest = tmp_path / "terrain"
     T.generate_terrain_tiles(BIG, str(dest), max_zoom=9)
     plan = T.TerrainPlan(T.parse_bbox(BIG), 9)
     assert (plan.min_zoom, plan.low_zoom, len(plan.low_cells)) == (5, 7, 21)
     # z5-z6 squares reach past the capped mosaic: 0 m there is the plan,
     # not a gap, and the coverage check only asks for the capped part.
-    assert _elev(dest / "5" / "16" / "10.webp").min() == 0
+    assert _elev(plan.tile_path(str(dest), 5, 16, 10)).min() == 0
     T.audit_terrain(plan, str(dest))
     lo = T.parse_bbox(BIG)
     inner = [t for t in mercantile.tiles(*lo, zooms=9)
@@ -393,6 +404,102 @@ def test_a_capped_build_passes_and_holds_inner_low_tiles_to_the_dem(tmp_path, fa
     _zero(tile, slice(128, None))
     with pytest.raises(RuntimeError, match="0 m over land"):
         T.audit_terrain(plan, str(dest))
+
+
+# BIG's neighbour. Both have the z6 tile 33/21; BIG's plan stops at the z7
+# squares and leaves the rest of it at 0 m, this one fills it.
+NEIGHBOUR = "7.5,49.2,8.5,50.0"
+
+
+def _build_and_audit(dest, *boxes, max_zoom=7):
+    for box in boxes:
+        T.generate_terrain_tiles(box, str(dest), max_zoom=max_zoom)
+        T.audit_terrain(T.TerrainPlan(T.parse_bbox(box), max_zoom), str(dest))
+
+
+@pytest.mark.parametrize("order", [(BIG, NEIGHBOUR), (NEIGHBOUR, BIG)])
+def test_neighbours_share_a_cache_in_either_order(tmp_path, fake_dem, order):
+    """Germany before Czechia: the first build's low tiles are 0 m past its
+    own cells; the second took them from the cache and failed its audit, on
+    every run."""
+    big, small = (T.TerrainPlan(T.parse_bbox(b), 7) for b in (BIG, NEIGHBOUR))
+    assert big.low_zoom == 7 and small.low_zoom == 6
+    dest = tmp_path / "terrain"
+    _build_and_audit(dest, *order)
+    assert _elev(dest / "6" / "33" / "21.webp").min() > 200
+    # Each has its own capped tiles; neither reads the other's.
+    own = [p.tile_path(str(dest), 5, 16, 10) for p in (big, small)]
+    assert own[0] != own[1] and all(map(os.path.isfile, own))
+    assert not (dest / "5").exists()
+    # A second run of each takes every tile as it is.
+    before = {p: p.stat().st_mtime_ns for p in dest.rglob("*.webp")}
+    _build_and_audit(dest, *order)
+    assert {p: p.stat().st_mtime_ns for p in dest.rglob("*.webp")} == before
+
+
+def test_a_cache_with_another_regions_capped_tile_is_repaired(tmp_path, fake_dem):
+    # Caches from before the capped tiles had a folder of their own.
+    big, small = (T.TerrainPlan(T.parse_bbox(b), 7) for b in (BIG, NEIGHBOUR))
+    dest = tmp_path / "terrain"
+    _build_and_audit(dest, BIG)
+    capped = dest / "6" / "33"
+    capped.mkdir(parents=True)
+    os.link(big.tile_path(str(dest), 6, 33, 21), capped / "21.webp")
+    assert _elev(capped / "21.webp").min() == 0
+    _build_and_audit(dest, NEIGHBOUR)
+    assert _elev(capped / "21.webp").min() > 200
+    assert _elev(big.tile_path(str(dest), 6, 33, 21)).min() == 0
+
+
+def test_the_zim_takes_capped_tiles_from_their_own_folder(tmp_path, fake_dem):
+    from streetzim import zim_writer as W
+    dest = tmp_path / "terrain"
+    _build_and_audit(dest, NEIGHBOUR, BIG)
+    folders = T.tile_folders(T.parse_bbox(BIG), 7, str(dest))
+    assert sorted(folders) == [5, 6]
+    added = {}
+
+    class Creator:
+        def add_item(self, item):
+            assert item[0] not in added
+            added[item[0]] = item[1]
+
+    W._add_raster_layers(
+        Creator(), lambda path, title, mime, file, compress: (path, file),
+        satellite_dir=None, satellite_max_zoom=None, satellite_format="webp",
+        terrain_dir=str(dest), terrain_max_zoom=7, terrain_min_zoom=5,
+        terrain_folders=folders, bbox=T.parse_bbox(BIG))
+    plan = T.TerrainPlan(T.parse_bbox(BIG), 7)
+    assert added == {f"terrain/{z}/{t.x}/{t.y}.webp": plan.tile_path(str(dest), z, t.x, t.y)
+                     for z in (5, 6, 7) for t in mercantile.tiles(*T.parse_bbox(BIG), zooms=z)}
+    # A production build, and a small area, have all their tiles in one place.
+    world = tmp_path / "w.tif"
+    world.write_bytes(b"x")
+    assert T.tile_folders(T.parse_bbox(BIG), 7, str(dest), str(world)) == {}
+    assert T.tile_folders(T.parse_bbox(BBOX), 10, str(dest)) == {}
+
+
+def test_each_side_of_the_antimeridian_has_its_own_folder(tmp_path):
+    from streetzim import zim_writer as W
+    russia = T.parse_bbox("19.6,41.1,-169.0,81.9")
+    folders = T.tile_folders(russia, 7, str(tmp_path))
+    west, east = folders[0]
+    assert west[0] != east[0] and (west[1][2], east[1][0]) == (180.0, -180.0)
+    for folder, _ in (west, east):                 # both sides made their z0
+        (Path(folder) / "0" / "0").mkdir(parents=True)
+        (Path(folder) / "0" / "0" / "0.webp").write_bytes(b"x")
+    added = []
+
+    class Creator:
+        def add_item(self, item):
+            added.append(item)
+
+    W._add_raster_layers(
+        Creator(), lambda path, title, mime, file, compress: file,
+        satellite_dir=None, satellite_max_zoom=None, satellite_format="webp",
+        terrain_dir=str(tmp_path), terrain_max_zoom=0,
+        terrain_folders=folders, bbox=russia)
+    assert added == [os.path.join(west[0], "0", "0", "0.webp")]
 
 
 # ------------------------------------------------------------- the download

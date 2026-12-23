@@ -171,7 +171,7 @@ LIMIT = (["prlimit", "--as=8589934592", "--"] if shutil.which("prlimit") else []
 def run(args, **kw):
     """Every mutant / check runs under an 8 GB address-space cap and a timeout;
     a mutant that hits the cap fails, which counts as killed."""
-    return subprocess.run(LIMIT + list(args), capture_output=True, text=True, **kw)
+    return subprocess.run(LIMIT + list(args), capture_output=True, encoding="utf-8", errors="replace", **kw)
 
 
 def main():

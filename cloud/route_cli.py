@@ -29,9 +29,12 @@ Doesn't require any rebuild — runs against existing ZIMs.
 Usage:
   python3 cloud/route_cli.py \\
       --zim osm-west-asia.zim \\
-      --src 35.6892,51.3890 \\
-      --dst 33.7433,44.6260 \\
+      --src=35.6892,51.3890 \\
+      --dst=33.7433,44.6260 \\
       --mode all
+
+With the ``=``: after a space, a southern latitude (--src -33.9,18.4) reads
+as an option. Exits 0 when a mode found a route, else 1.
 """
 from __future__ import annotations
 
@@ -94,6 +97,10 @@ def nearest_node(g: SpatialGraph, lat: float, lon: float,
     return node, haversine_m(lat, lon, n_lat_e7 / 1e7, n_lon_e7 / 1e7)
 
 
+class NoHighwayNear(RuntimeError):
+    """No highway-tier node near an end of the route."""
+
+
 def nearest_node_filtered(g: SpatialGraph, lat: float, lon: float,
                           *, highway_only: bool,
                           mode: str = "origin") -> tuple[int, float]:
@@ -126,7 +133,7 @@ def nearest_node_filtered(g: SpatialGraph, lat: float, lon: float,
             if ((ca & CLASS_ORD_MASK) in HIGHWAY_TIER_ORDS and not is_no_motor(ca)
                     and sd >> 24 != 0):
                 return cid, float(d[cid])
-    raise RuntimeError("no highway-tier node within 50k nearest candidates")
+    raise NoHighwayNear("no highway-tier node within 50k nearest candidates")
 
 
 def find_route_filtered(
@@ -261,149 +268,6 @@ def measure_path(g: SpatialGraph, node_sequence: list[int]) -> tuple[float, floa
     return total_dist, total_time
 
 
-def _find_route_bidir_DEPRECATED_unsafe(
-    g: SpatialGraph, start: int, end: int,
-    *, max_pops: int | None = None,
-):
-    """Bidirectional A* over the spatial graph. Forward A* expands from
-    ``start`` toward ``end``; a parallel backward A* expands from
-    ``end`` toward ``start``. We track the best meeting node and stop
-    when the sum of the two front-frontier f-scores exceeds the best
-    candidate so far. With a tight haversine heuristic, this typically
-    halves pops on long-distance routes.
-
-    Note: the backward search uses the SAME edge data (we don't have
-    a reverse graph). For a bidirectional CH this would be wrong, but
-    A* with the haversine heuristic only requires that the heuristic
-    be *consistent* (admissible) — and a symmetric haversine is fine
-    for our undirected/oneway-relaxed test purposes. (Production CH
-    would need a true reverse adjacency list.)
-    """
-    if start == end:
-        return _route_tuple(0.0, 0.0, [start], [], 0)
-
-    nodes = g.nodes_scaled
-    num_nodes = g.num_nodes
-    INF = math.inf
-
-    def latlon(n):
-        return (int(nodes[n * 2]) / 1e7, int(nodes[n * 2 + 1]) / 1e7)
-
-    def heur(a, b):
-        a_lat, a_lon = latlon(a)
-        b_lat, b_lon = latlon(b)
-        return haversine_m(a_lat, a_lon, b_lat, b_lon) / HEURISTIC_SPEED_MPS
-
-    # Forward + backward search state
-    g_fwd = [INF] * num_nodes
-    g_bwd = [INF] * num_nodes
-    g_fwd[start] = 0.0
-    g_bwd[end] = 0.0
-    closed_fwd = bytearray(num_nodes)
-    closed_bwd = bytearray(num_nodes)
-    prev_fwd = [-1] * num_nodes
-    prev_bwd = [-1] * num_nodes
-
-    h_start_end = heur(start, end)
-    heap_fwd: list = []
-    heap_bwd: list = []
-    heapq.heappush(heap_fwd, (h_start_end, 0, start))
-    heapq.heappush(heap_bwd, (h_start_end, 0, end))
-    counter = [1]
-
-    best_meet = INF
-    meet_node = -1
-    pops = 0
-
-    def step(heap, gscore, closed, prev, other_g, other_closed, target_anchor):
-        """One A* expansion on the side passed in. Updates best_meet/meet_node
-        via closure on outer scope by returning candidate updates."""
-        nonlocal best_meet, meet_node, pops
-        if not heap:
-            return False
-        f_top, _, current = heapq.heappop(heap)
-        pops += 1
-        if max_pops is not None and pops > max_pops:
-            return False
-        if closed[current]:
-            return True  # try next iter
-        closed[current] = 1
-        # Termination check: when this node is closed on this side AND the
-        # opposite side has already closed it, we have a candidate meeting.
-        if other_closed[current]:
-            cand = gscore[current] + other_g[current]
-            if cand < best_meet:
-                best_meet = cand
-                meet_node = current
-        # Standard early-stop: if popped f >= best_meet, this side is done.
-        if f_top >= best_meet:
-            return False
-        for (t_node, speed_dist, _gi, _ni, _ca) in g.edges_of_node(current):
-            if closed[t_node]:
-                continue
-            speed = speed_dist >> 24
-            if speed == 0:
-                continue
-            dist_m = (speed_dist & 0xFFFFFF) / 10.0
-            cost = dist_m / (speed / 3.6)
-            ng = gscore[current] + cost
-            if ng < gscore[t_node]:
-                gscore[t_node] = ng
-                prev[t_node] = current
-                f = ng + heur(t_node, target_anchor)
-                counter[0] += 1
-                heapq.heappush(heap, (f, counter[0], t_node))
-                # Update meeting if other side has reached this neighbor.
-                other_d = other_g[t_node]
-                if other_d != INF:
-                    cand = ng + other_d
-                    if cand < best_meet:
-                        best_meet = cand
-                        meet_node = t_node
-        return True
-
-    while True:
-        adv_f = step(heap_fwd, g_fwd, closed_fwd, prev_fwd, g_bwd, closed_bwd, end)
-        adv_b = step(heap_bwd, g_bwd, closed_bwd, prev_bwd, g_fwd, closed_fwd, start)
-        if not (adv_f or adv_b):
-            break
-
-    if meet_node < 0:
-        return None
-
-    # Reconstruct: walk prev_fwd from meet back to start, then prev_bwd
-    # from meet forward to end. prev_bwd[n] is the *successor* of n on
-    # the backward search (since we expanded from end), so chasing it
-    # gets us toward end.
-    fwd_chain: list[int] = [meet_node]
-    n = meet_node
-    while n != start:
-        p = prev_fwd[n]
-        if p < 0:
-            return None
-        fwd_chain.append(p)
-        n = p
-    fwd_chain.reverse()
-
-    bwd_chain: list[int] = []
-    n = meet_node
-    while n != end:
-        p = prev_bwd[n]
-        if p < 0:
-            return None
-        bwd_chain.append(p)
-        n = p
-    bwd_chain.append(end)
-
-    seq: list[int] = []
-    for n in fwd_chain + bwd_chain:
-        if not seq or seq[-1] != n:
-            seq.append(n)
-    # Re-measure on actual edge data to avoid heuristic-speed inflation.
-    dist_m, time_s = measure_path(g, seq)
-    return _route_tuple(dist_m, time_s, seq, [], pops)
-
-
 def find_route_two_pass(
     g: SpatialGraph, start: int, end: int,
     src_lat: float, src_lon: float,
@@ -482,12 +346,15 @@ def find_route_two_pass(
     return out
 
 
-def main():
+def main() -> int:
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--zim", required=True)
-    p.add_argument("--src", required=True, type=parse_lat_lon, metavar="LAT,LON")
-    p.add_argument("--dst", required=True, type=parse_lat_lon, metavar="LAT,LON")
+    p.add_argument("--src", required=True, type=parse_lat_lon, metavar="LAT,LON",
+                   help="With the =: --src=-33.9,18.4 (a negative LAT after a "
+                        "space reads as an option).")
+    p.add_argument("--dst", required=True, type=parse_lat_lon, metavar="LAT,LON",
+                   help="As --src.")
     p.add_argument("--mode", default="all",
                    choices=["astar", "hwy2", "all"],
                    help="Which strategy to time. 'all' runs both. "
@@ -538,11 +405,15 @@ def main():
                                    travel_mode=args.travel,
                                    turn_restrictions=not args.no_turns)
         else:  # hwy2
-            r = find_route_two_pass(
-                g, src_node, dst_node,
-                src_lat, src_lon, dst_lat, dst_lon,
-                max_pops=args.max_pops,
-            )
+            try:
+                r = find_route_two_pass(
+                    g, src_node, dst_node,
+                    src_lat, src_lon, dst_lat, dst_lon,
+                    max_pops=args.max_pops,
+                )
+            except NoHighwayNear as e:      # not this mode's pair
+                print(f"  {e}")
+                r = None
         elapsed = time.time() - t0
         cells_loaded = g._cache_peak
         cells_accessed = len(g._cells_ever_accessed)
@@ -577,7 +448,8 @@ def main():
         for m, t, d, cl, _ca in results:
             d_str = f"{d:.1f}km" if d is not None else "n/a"
             print(f"{m:10s}  {t:>7.1f}s   {d_str:>8s}  {cl:>6d}")
+    return 0 if any(r[2] is not None for r in results) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

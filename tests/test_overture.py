@@ -1229,3 +1229,76 @@ def test_type_prefilter_never_misses_a_record(record):
                 wanted, wanted.replace(wanted[1], "\\u%04x" % ord(wanted[1]), 1)), wanted)
     other = json.dumps({"name": "Straße 中央 ガス", "type": "street"})
     assert not _may_be_type(other, wanted)
+
+
+# ---------------------------------------------------------------------------
+# _sample_overture_themes_in_cache — which Overture credits a build that
+# reuses its search features (--skip-address-extract) still owes.
+# ---------------------------------------------------------------------------
+
+_OSM = [{"type": "addr", "name": "1 Rue A", "lat": 1.0, "lon": 1.0},
+        {"type": "poi", "name": "Cafe", "subtype": "cafe", "lat": 1.0, "lon": 1.0}]
+_ADDRESS = {"type": "addr", "subtype": "overture", "name": "2 Rue A", "lat": 1.0, "lon": 1.0}
+_PLACE = {"type": "poi", "source": "overture", "name": "Bar", "lat": 1.0, "lon": 1.0}
+
+
+@pytest.mark.parametrize("rows,themes", [
+    (_OSM, []),
+    (_OSM + [_ADDRESS], ["addresses"]),
+    (_OSM + [_PLACE], ["places"]),
+    (_OSM + [_PLACE, _ADDRESS], ["addresses", "places"]),
+])
+def test_cached_features_name_their_overture_themes(tmp_path, rows, themes):
+    from streetzim.addresses import _sample_overture_themes_in_cache
+    jsonl = tmp_path / "features.jsonl"
+    _write_jsonl(str(jsonl), rows)
+    assert _sample_overture_themes_in_cache(str(jsonl)) == themes
+
+
+def test_the_address_merge_writes_the_marker_the_sample_looks_for(duckdb_available, tmp_path):
+    from streetzim.addresses import _sample_overture_themes_in_cache
+    parquet, jsonl = tmp_path / "ov.parquet", tmp_path / "feed.jsonl"
+    _write_parquet(str(parquet), [{"number": "1600", "street": "Amphitheatre Pkwy", "lat": 37.422,
+                                   "lon": -122.084, "levels": ["CA"], "sources": [("Esri", "c-42")]}])
+    _write_jsonl(str(jsonl), [])
+    merge_overture_addresses(str(parquet), str(jsonl))
+    assert _sample_overture_themes_in_cache(str(jsonl)) == ["addresses"]
+
+
+def _rows(n, row):
+    return "".join(json.dumps({**row, "name": f"{i} {row['name']}"}, separators=(",", ":")) + "\n" for i in range(n))
+
+
+@pytest.mark.parametrize("streets,megabytes", [(20_000, 0), (6_000, 40)])
+def test_the_overture_rows_are_found_wherever_they_are(tmp_path, streets, megabytes):
+    """The merge appends its addresses after the extract's own records and
+    before the administrative areas: a sample of the head, the middle and
+    the tail did not reach them."""
+    from streetzim.addresses import _sample_overture_themes_in_cache
+    jsonl = tmp_path / "features.jsonl"
+    street = {"name": "Rue A" + "a" * 60, "type": "street", "lat": 1.0, "lon": 1.0}
+    area = {"name": "Commune" + "b" * 60, "type": "admin", "lat": 1.0, "lon": 1.0}
+    with open(jsonl, "w", encoding="utf-8") as f:
+        head = _rows(streets, street)
+        for _ in range(1 + megabytes * 1_000_000 // len(head)):
+            f.write(head)
+        f.write(_rows(3, _ADDRESS))
+        f.write(_rows(7_000, area))
+    assert _sample_overture_themes_in_cache(str(jsonl)) == ["addresses"]
+    with open(jsonl, "a", encoding="utf-8") as f:
+        f.write(json.dumps(_PLACE))                    # spaced JSON, no newline at the end
+    assert _sample_overture_themes_in_cache(str(jsonl)) == ["addresses", "places"]
+
+
+@pytest.mark.parametrize("row", [
+    {"type": "poi", "name": 'A "subtype":"overture" "source":"overture"', "subtype": "cafe"},
+    {"type": "poi", "name": "Overture", "subtype": "overture"},          # not an address
+    {"type": "addr", "name": "1 Rue A", "source": "overture_like"},
+])
+def test_other_records_credit_nothing(tmp_path, row):
+    from streetzim.addresses import _sample_overture_themes_in_cache
+    jsonl = tmp_path / "features.jsonl"
+    _write_jsonl(str(jsonl), [row])
+    assert _sample_overture_themes_in_cache(str(jsonl)) == []
+    jsonl.write_text("")
+    assert _sample_overture_themes_in_cache(str(jsonl)) == []

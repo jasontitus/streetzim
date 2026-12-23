@@ -1337,14 +1337,16 @@ def fetch_overture(bbox: str, release: str, dl: Path) -> dict[str, Path]:
         out: dict[str, Path] = {}
         for theme in OVERTURE_THEMES:
             dest = dl / "overture" / f"{theme}-{resolved}-{key}.parquet"
-            if not dest.exists():
-                # download_overture reuses any file at its path: write
-                # elsewhere so an interrupted run leaves nothing to reuse.
-                part = dest.with_name(dest.name + ".part")
-                part.parent.mkdir(parents=True, exist_ok=True)
-                part.unlink(missing_ok=True)
-                ov.download_overture(theme, bbox, resolved, str(part))
-                os.replace(part, dest)
+            # Two builds of an area share the download: the second waits,
+            # then uses it.
+            with download.file_lock(dest):
+                if not dest.exists():
+                    # download_overture reuses any file at its path: write
+                    # elsewhere so an interrupted run leaves nothing to reuse.
+                    part = dest.with_name(dest.name + ".part")
+                    part.unlink(missing_ok=True)
+                    ov.download_overture(theme, bbox, resolved, str(part))
+                    os.replace(part, dest)
             out[theme] = dest
         return out
     except SystemExit as e:        # the script's way of reporting a failure
@@ -1356,13 +1358,23 @@ def fetch_overture(bbox: str, release: str, dl: Path) -> dict[str, Path]:
 
 
 def ensure_shapefiles(folder: Path) -> Path:
-    from streetzim.tiles import required_shapefiles   # the tilemaker config's list
-    if all((folder / s).exists() for s in required_shapefiles()):
+    from streetzim.tiles import missing_shapefiles   # from the tilemaker config's list
+    if not missing_shapefiles(folder):
         return folder
     print(f"  Fetching coastline and Natural Earth shapefiles into {folder}")
     folder.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["bash", str(RESOURCES_DIR / "tilemaker" / "fetch-shapefiles.sh"),
-                    str(folder)], check=True)
+    # The script waits for another build that is fetching them.
+    done = subprocess.run(["bash", str(RESOURCES_DIR / "tilemaker" / "fetch-shapefiles.sh"),
+                           str(folder)])
+    missing = missing_shapefiles(folder)
+    if done.returncode or missing:
+        raise ValueError(f"could not fetch the shapefiles into {folder} "
+                         f"(fetch-shapefiles.sh: exit {done.returncode}"
+                         + (f"; missing {', '.join(missing[:3])}"
+                            + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
+                            if missing else "")
+                         + "); run the build again when the servers can be reached, "
+                         "or give a folder that has them with --shapefiles")
     return folder
 
 
@@ -1731,7 +1743,10 @@ def _build(args: argparse.Namespace, dl: Path, illustration: Path | None, work: 
     cwd = os.getcwd()
     if not (args.mbtiles or args.mbtiles_url):
         # tilemaker reads the shapefiles relative to the working directory.
-        os.chdir(ensure_shapefiles(Path(args.shapefiles or (dl / "shapefiles")).resolve()))
+        try:
+            os.chdir(ensure_shapefiles(Path(args.shapefiles or (dl / "shapefiles")).resolve()))
+        except (ValueError, OSError) as e:
+            return _error(e)
     from streetzim import source_report
     source_report.reset()
     # create_osm_zim's own temporary folder (osm_zim_*: the cut extract, the

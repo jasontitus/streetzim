@@ -7,11 +7,13 @@ import itertools
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 
 from streetzim.cpus import build_cpus
+from streetzim.workers import WorkerPool
 
 # The builder's flushing, phase-timing print (see streetzim/common.py).
 from streetzim.common import (
@@ -400,8 +402,11 @@ def _terrain_tile_usable(path):
 # (a cheap 404) and cells shared with GLO-30 included. Past the cap it
 # covers the full squares of the lowest zoom that fits (TerrainPlan.
 # low_zoom); the zooms below that are filled over that part and are 0 m
-# beyond it, far outside the area. The health check holds them to what the
-# plan fetched (audit_terrain).
+# beyond it, far outside the area. Such a tile is right for this area only,
+# so it is not kept in the shared cache, where a neighbour would take it for
+# its own (Germany's z4 is 0 m over Czechia): every capped plan has a folder
+# of its own for them (TerrainPlan.tile_dir). The health check holds them to
+# what the plan fetched (audit_terrain).
 
 # Zooms at or below this read the 3-arc-second mosaic; above it, GLO-30.
 LOWRES_MAX_ZOOM = 9
@@ -565,8 +570,26 @@ class TerrainPlan:
         suffix = "" if self.world_vrt else f"_from{self.min_zoom}_full"
         return f"COMPLETED_z{self.max_zoom}_{self.key}{suffix}"
 
+    @property
+    def seams_marker_name(self):
+        """Written once a production area's tiles across 1-degree cell edges
+        are known to be made with a halo (create_osm_zim._verify_terrain)."""
+        return f"SEAMS_z{self.max_zoom}_{self.key}"
+
     def zooms(self):
         return range(self.min_zoom, self.max_zoom + 1)
+
+    def tile_dir(self, dest_dir, z):
+        """The folder that holds this plan's {z}/{x}/{y}.webp.
+
+        The shared cache, except below a capped plan's low_zoom: those tiles
+        are 0 m past the plan's own cells and serve no other area."""
+        if self.low_zoom is not None and z < self.low_zoom:
+            return os.path.join(dest_dir, f"lowzoom_{self.vrt_key}_z{self.low_zoom}")
+        return dest_dir
+
+    def tile_path(self, dest_dir, z, x, y):
+        return os.path.join(self.tile_dir(dest_dir, z), str(z), str(x), f"{y}.webp")
 
     def vrt_for_zoom(self, z, glo30_vrt, low_vrt):
         if self.world_vrt:
@@ -574,6 +597,25 @@ class TerrainPlan:
         if (z <= LOWRES_MAX_ZOOM and low_vrt) or not glo30_vrt:
             return low_vrt
         return glo30_vrt
+
+
+def tile_folders(bbox, max_zoom, dest_dir, low_zoom_world_vrt=None):
+    """{zoom: [(folder, box), ...]} for the zooms of `bbox` whose tiles are not
+    all in the shared cache `dest_dir` (TerrainPlan.tile_dir): the packer
+    takes the tiles of `box` from `folder`, one per side of the antimeridian."""
+    from streetzim import area
+    if low_zoom_world_vrt:
+        return {}
+    min_zoom = terrain_min_zoom(bbox, max_zoom)
+    # The same boxes, to the digit, as generate_terrain_tiles' plans.
+    boxes = [parse_bbox(area.to_str(p)) for p in area.split(bbox)] if area.crosses(bbox) else [bbox]
+    plans = [TerrainPlan(b, max_zoom, min_zoom) for b in boxes]
+    out = {}
+    for z in range(min_zoom, max_zoom + 1):
+        folders = [(p.tile_dir(dest_dir, z), p.bbox) for p in plans]
+        if any(folder != dest_dir for folder, _ in folders):
+            out[z] = folders
+    return out
 
 
 def dem_sources_dir():
@@ -621,6 +663,12 @@ class _DemStats:
         self.cached = 0
         self.sea = 0
         self.deadline: float | None = None   # time.monotonic() past which to give up
+        self.stop = threading.Event()        # another cell failed: fetch no more
+        self.lock = threading.Lock()         # DEM_DOWNLOADS threads count here
+
+    def count(self, what):
+        with self.lock:
+            setattr(self, what, getattr(self, what) + 1)
 
     def out_of_time(self):
         return self.deadline is not None and time.monotonic() > self.deadline
@@ -632,17 +680,18 @@ class _DemStats:
                 f"{self.cached} cached, {self.sea} sea")
 
 
-def _download_dem(sources, fpath, stats):
-    """Fetch the first source that has the cell into `fpath`.
+def _download_dem(sources, fpath, stats, say=print):
+    """Fetch the first source that has the cell into `fpath`. `say` gets the
+    progress lines.
 
     Returns "ok", "sea" (404 from every source) or "failed" (anything else:
     the caller must not treat the cell as sea)."""
     all_404 = True   # only a 404 from EVERY source means "ocean"
     for try_url, label in sources:
         req = urllib.request.Request(try_url, headers={"User-Agent": "streetzim/1.0"})
-        print(f"    Downloading {os.path.basename(fpath)} ({label})...")
+        say(f"    Downloading {os.path.basename(fpath)} ({label})...")
         for attempt in range(1, 4):
-            if stats.out_of_time():
+            if stats.stop.is_set() or stats.out_of_time():
                 return "failed"
             # Download to a temp file and rename only when the body is
             # complete + looks like a TIFF. Writing in place left a
@@ -660,6 +709,8 @@ def _download_dem(sources, fpath, stats):
                             chunk = resp.read(1024 * 1024)
                             if not chunk:
                                 break
+                            if stats.stop.is_set():
+                                return "failed"
                             f.write(chunk)
                 if expected is not None and os.path.getsize(tmp_path) != int(expected):
                     raise OSError("incomplete DEM response (Content-Length mismatch)")
@@ -671,26 +722,29 @@ def _download_dem(sources, fpath, stats):
                 os.replace(tmp_path, fpath)
                 size = os.path.getsize(fpath)
                 kind = "GLO-90" if "GLO-90" in label else "GLO-30"
-                stats.downloaded[kind] += 1
-                stats.bytes[kind] += size
-                print(f"      {size / (1024 * 1024):.1f} MB ({label})")
+                with stats.lock:
+                    stats.downloaded[kind] += 1
+                    stats.bytes[kind] += size
+                say(f"      {os.path.basename(fpath)}: {size / (1024 * 1024):.1f} MB ({label})")
                 return "ok"
             except urllib.error.HTTPError as e:
                 if e.code == 404:
-                    print(f"      404 on {label}")
+                    say(f"      {os.path.basename(fpath)}: 404 on {label}")
                     break
                 all_404 = False
-                print(f"      Warning: HTTP {e.code} from {label} (attempt {attempt}/3)")
+                say(f"      Warning: {os.path.basename(fpath)}: HTTP {e.code} from "
+                    f"{label} (attempt {attempt}/3)")
             except Exception as e:
                 all_404 = False
-                print(f"      Warning: failed to download from {label} (attempt {attempt}/3): {e}")
+                say(f"      Warning: failed to download {os.path.basename(fpath)} from "
+                    f"{label} (attempt {attempt}/3): {e}")
             finally:
                 if os.path.exists(tmp_path):
                     try:
                         os.remove(tmp_path)
                     except OSError:
                         pass
-            if attempt < 3:
+            if attempt < 3 and not stats.stop.is_set():
                 time.sleep(2 * attempt)
     return "sea" if all_404 else "failed"
 
@@ -725,10 +779,10 @@ def _resolve_cell(fpath, sources, stats):
             except OSError:
                 pass
         else:
-            stats.sea += 1
+            stats.count("sea")
             return None
     if _dem_tif_is_usable(fpath):
-        stats.cached += 1
+        stats.count("cached")
         return fpath
     got = _download_dem(sources, fpath, stats)
     if got == "ok":
@@ -737,7 +791,7 @@ def _resolve_cell(fpath, sources, stats):
         # 404 from every source — genuinely no data (ocean). Persist that so
         # we don't re-ask.
         open(nodata_marker, "w").close()
-        stats.sea += 1
+        stats.count("sea")
         return None
     # Transient failure: do NOT write the marker — it used to brand a land
     # cell as ocean forever, and every later build zero-filled real terrain
@@ -766,8 +820,15 @@ def _glo90_path(dem_dir, lat, lon):
     return os.path.join(dem_dir, f"dem90_{ns}{alat:02d}_{ew}{alon:03d}.tif")
 
 
+# DEM cells fetched at once. One S3 connection rarely fills a link, and most
+# cells of a coastal plan are short 404s; more would only be more requests
+# to run into the same per-host limits.
+DEM_DOWNLOADS = 6
+
+
 def fetch_plan_dems(plan, dem_dir, stats=None):
-    """Download (or find cached) every DEM cell of `plan`.
+    """Download (or find cached) every DEM cell of `plan`, DEM_DOWNLOADS at a
+    time.
 
     Returns (glo30 paths, low-zoom paths). Raises DemDownloadError at the
     first cell that every source failed for a reason other than a 404
@@ -791,35 +852,65 @@ def fetch_plan_dems(plan, dem_dir, stats=None):
                                "budget (TERRAIN_DOWNLOAD_BUDGET_S)")
         return got
 
-    glo30 = {}
-    for lat, lon in plan.glo30_cells:
-        path = _glo30_path(dem_dir, lat, lon)
-        got = check(_resolve_cell(path, _glo30_sources(lat, lon), stats), path)
-        if got:
-            glo30[(lat, lon)] = got
-    low = []
-    for lat, lon in plan.low_cells:
-        if (lat, lon) in glo30:
-            low.append(glo30[(lat, lon)])
-            continue
-        if (lat, lon) in plan.glo30_cells:
-            continue                           # sea
-        p30 = _glo30_path(dem_dir, lat, lon)
+    def glo30_cell(cell):
+        path = _glo30_path(dem_dir, *cell)
+        return path, _resolve_cell(path, _glo30_sources(*cell), stats)
+
+    def low_cell(cell):
+        p30 = _glo30_path(dem_dir, *cell)
         if _dem_tif_is_usable(p30):            # fetched for another region
-            stats.cached += 1
-            low.append(p30)
-            continue
+            stats.count("cached")
+            return p30, p30
         if os.path.exists(p30 + ".nodata"):    # 404 on GLO-30 and GLO-90
-            stats.sea += 1
-            continue
-        ns, alat, ew, alon = _cell_name(lat, lon)
+            stats.count("sea")
+            return p30, None
+        ns, alat, ew, alon = _cell_name(*cell)
         url = COPERNICUS_DEM_URL_GLO90.format(ns=ns, lat=alat, ew=ew, lon=alon)
-        p90 = _glo90_path(dem_dir, lat, lon)
-        got = check(_resolve_cell(p90, [(url, "GLO-90")], stats), p90)
-        if got:
-            low.append(got)
+        p90 = _glo90_path(dem_dir, *cell)
+        return p90, _resolve_cell(p90, [(url, "GLO-90")], stats)
+
+    def fetch(resolve, cells):
+        """{cell: path} of the land cells. The first failure to come in stops
+        the rest: running downloads give up, waiting ones never start."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        found = {}
+        pool = ThreadPoolExecutor(max_workers=DEM_DOWNLOADS)
+        try:
+            futures = {pool.submit(resolve, cell): cell for cell in cells}
+            for future in as_completed(futures):
+                path, got = future.result()
+                if check(got, path):
+                    found[futures[future]] = got
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)     # first: no more begin
+            stats.stop.set()
+            raise
+        finally:
+            pool.shutdown(wait=True)
+        return found
+
+    glo30 = fetch(glo30_cell, plan.glo30_cells)
+    own = set(plan.glo30_cells)                # not in glo30: sea
+    ring = fetch(low_cell, [c for c in plan.low_cells if c not in own])
     print(f"    {stats.summary()}", flush=True)
-    return [glo30[c] for c in plan.glo30_cells if c in glo30], low
+    found = {**ring, **glo30}
+    return ([glo30[c] for c in plan.glo30_cells if c in glo30],
+            [found[c] for c in plan.low_cells if c in found])
+
+
+def fetch_glo30_cells(cells, dem_dir):
+    """The usable GLO-30 files of a few `cells`, downloading what is not
+    there. Raises DemDownloadError as fetch_plan_dems does."""
+    out = []
+    stats = _DemStats()
+    for lat, lon in cells:
+        path = _glo30_path(dem_dir, lat, lon)
+        got = _resolve_cell(path, _glo30_sources(lat, lon), stats)
+        if got == "failed":
+            raise _dem_failure(f"{os.path.basename(path)} could not be downloaded")
+        if got:
+            out.append(got)
+    return out
 
 
 def _write_vrt(tif_paths, out_path, res=None, want_bbox=None):
@@ -911,7 +1002,7 @@ def plan_vrts(plan, dem_dir, stats=None):
 
 
 def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
-                           low_zoom_world_vrt=None, min_zoom=None):
+                           low_zoom_world_vrt=None, min_zoom=None, stop=None):
     """Download Copernicus DEM and generate terrain-RGB tiles.
 
     Downloads 1-degree GeoTIFF tiles from AWS, mosaics them, then generates
@@ -928,6 +1019,8 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
     tile is small).
 
     An area across the antimeridian is generated one side at a time.
+
+    ``stop`` (a threading.Event): give up soon after it is set.
     """
     from streetzim import area
 
@@ -938,7 +1031,7 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
     if area.crosses(parse_bbox(bbox_str)):
         return sum(generate_terrain_tiles(area.to_str(part), dest_dir, max_zoom=max_zoom,
                                           low_zoom_world_vrt=low_zoom_world_vrt,
-                                          min_zoom=min_zoom) or 0
+                                          min_zoom=min_zoom, stop=stop) or 0
                    for part in area.split(parse_bbox(bbox_str)))
 
     bbox = parse_bbox(bbox_str)
@@ -977,7 +1070,7 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
         """
         for z in range(max_zoom, plan.min_zoom - 1, -1):
             for t in mercantile.tiles(minlon, minlat, maxlon, maxlat, zooms=z):
-                fp = os.path.join(dest_dir, str(z), str(t.x), f"{t.y}.webp")
+                fp = plan.tile_path(dest_dir, z, t.x, t.y)
                 if os.path.exists(fp):
                     # Must use the SAME rule as the generator. A bare size test
                     # here condemned every legitimate 44-byte ocean tile, so for
@@ -1041,6 +1134,8 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
             return total
 
     stats = _DemStats()
+    if stop is not None:
+        stats.stop = stop
     glo30_vrt, low_vrt = plan_vrts(plan, dem_dir, stats)
     from streetzim import source_report
     source_report.note("Copernicus DEM", stats.summary().replace("DEM cells: ", ""))
@@ -1057,7 +1152,7 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
     print(f"    Generating terrain-RGB tiles (z{plan.min_zoom}-{max_zoom})...")
     count = 0
     cached = 0
-    import multiprocessing
+    reused_high = False        # a tile of z >= 10 was here already
 
     num_workers = min(build_cpus(), 16)  # cap at 16 to limit I/O contention
 
@@ -1072,6 +1167,7 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
 
         # Streaming generator — yields args one at a time, skipping cached tiles
         def tile_arg_gen(zoom, _vrt=vrt_for_z):
+            nonlocal reused_high
             for tile in mercantile.tiles(minlon, minlat, maxlon, maxlat, zooms=zoom):
                 # Reuse a cached tile only if it is big enough to hold real
                 # elevation. A DEM download that failed at generation time
@@ -1086,11 +1182,11 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
                 # tiles/s), which is a small price for never shipping a
                 # blank mountain range again. TERRAIN_MIN_REUSE_BYTES=0
                 # restores the old reuse-anything behaviour.
-                tile_path = os.path.join(dest_dir, str(zoom), str(tile.x), f"{tile.y}.webp")
-                if _terrain_tile_usable(tile_path):
+                if _terrain_tile_usable(plan.tile_path(dest_dir, zoom, tile.x, tile.y)):
+                    reused_high = reused_high or zoom >= 10
                     continue
                 b = mercantile.bounds(tile)
-                yield (_vrt, tile.x, tile.y, zoom, dest_dir,
+                yield (_vrt, tile.x, tile.y, zoom, plan.tile_dir(dest_dir, zoom),
                        b.west, b.south, b.east, b.north)
 
         # Count total and cached for this zoom (estimate for large zooms).
@@ -1108,7 +1204,7 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
             total_at_z = len(all_tiles)
             cached_at_z = sum(1 for t in all_tiles
                               if _terrain_tile_usable(
-                                  os.path.join(dest_dir, str(z), str(t.x), f"{t.y}.webp")))
+                                  plan.tile_path(dest_dir, z, t.x, t.y)))
         else:
             # For large zoom levels, estimate count from 4x previous zoom
             import math
@@ -1147,10 +1243,15 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
             print(f"      z{z}: 0 generated, {z_cached} cached          ", flush=True)
             continue
         gen = itertools.chain([first], gen)
-        ctx = multiprocessing.get_context("spawn")
-        with ctx.Pool(workers) as pool:
+        # Runs of neighbouring tiles share DEM blocks. Short ones for a small
+        # zoom, or a resumed one: a chunk of 256 held a region's whole z10
+        # (208 tiles) in one worker while the others had nothing to do.
+        chunksize = max(1, min(64, (need or total_at_z) // (workers * 4)))
+        with WorkerPool(workers) as pool:
             for _ in pool.imap_unordered(_generate_one_terrain_tile,
-                                          gen, chunksize=256):
+                                         gen, chunksize=chunksize):
+                if stats.stop.is_set():
+                    raise RuntimeError("the terrain step was stopped")
                 z_count += 1
                 count += 1
                 if z_count % 5000 == 0:
@@ -1165,6 +1266,10 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
     # Write completion marker so future builds skip terrain entirely
     with open(completed_marker, "w") as f:
         f.write(f"{count + cached}\n")
+    if not plan.fresh and not reused_high:
+        # All made just now, with a halo: no old seams to look for.
+        with open(os.path.join(dest_dir, plan.seams_marker_name), "w") as f:
+            f.write("1\n")
     return count + cached
 
 
@@ -1272,6 +1377,19 @@ def missing_dem_cells(plan, dem_dir, t, z, _seen=None):
     return out
 
 
+def regenerate_tiles(tiles):
+    """Make tiles (_generate_one_terrain_tile's arguments), whatever is there."""
+    workers = min(4, build_cpus())
+    with WorkerPool(workers) as pool:
+        for _ in pool.imap_unordered(_generate_one_terrain_tile, tiles,
+                                     chunksize=max(1, min(64, len(tiles) // (workers * 4)))):
+            pass
+
+
+_LOST_LAND = "0 m over land"
+_BLANK_LAND = "blank over land"
+
+
 def audit_terrain(plan, dest_dir):
     """Repair and check every tile of a fresh plan (no world DEM).
 
@@ -1281,8 +1399,11 @@ def audit_terrain(plan, dest_dir):
     are compared with the low-zoom (resp. GLO-30) mosaic at 25 points, chosen
     here by zoom and not by the generator's vrt_for_zoom: nothing may be 0 m
     where the mosaic has land or sea floor below sea level.
-    Missing tiles are made first; a tile still wrong after that fails the
-    build (TERRAIN_BLANK_TOLERATE=N, the operator's escape hatch for DEM
+    Missing tiles are made first. A tile that lost land may be another
+    build's, left in the shared cache (a capped plan's tile from before
+    TerrainPlan.tile_dir, a production tile past its own DEM): it is made
+    again from this plan's mosaic, once, and one still wrong after that fails
+    the build (TERRAIN_BLANK_TOLERATE=N, the operator's escape hatch for DEM
     gaps, still applies)."""
     import mercantile
     import rasterio
@@ -1294,61 +1415,68 @@ def audit_terrain(plan, dest_dir):
         return
     print(f"    Verifying terrain tiles z{plan.min_zoom}-z{plan.max_zoom} "
           "against the DEM they were made from...")
-    repair = []
-    for z in plan.zooms():
-        vrt = plan.vrt_for_zoom(z, glo30_vrt, low_vrt)
-        for t in mercantile.tiles(minlon, minlat, maxlon, maxlat, zooms=z):
-            fp = os.path.join(dest_dir, str(z), str(t.x), f"{t.y}.webp")
-            if not _terrain_tile_usable(fp):
-                b = mercantile.bounds(t)
-                repair.append((vrt, t.x, t.y, z, dest_dir, b.west, b.south, b.east, b.north))
+
+    def tile_args(t):
+        b = mercantile.bounds(t)
+        return (plan.vrt_for_zoom(t.z, glo30_vrt, low_vrt), t.x, t.y, t.z,
+                plan.tile_dir(dest_dir, t.z), b.west, b.south, b.east, b.north)
+
+    repair = [tile_args(t)
+              for z in plan.zooms()
+              for t in mercantile.tiles(minlon, minlat, maxlon, maxlat, zooms=z)
+              if not _terrain_tile_usable(plan.tile_path(dest_dir, z, t.x, t.y))]
     if repair:
         print(f"    Making {len(repair)} missing terrain tiles...")
-        import multiprocessing as _mp
-        with _mp.get_context("spawn").Pool(min(4, build_cpus())) as pool:
-            pool.map(_generate_one_terrain_tile, repair)
+        regenerate_tiles(repair)
 
-    broken = []
-    checked = 0
+    checked = set()
     handles = {}
     seen = {}
     dem_dir = dem_sources_dir()
+
+    def fault(t):
+        """What is wrong with tile `t`, or None."""
+        vrt = low_vrt if t.z <= LOWRES_MAX_ZOOM and low_vrt else glo30_vrt or low_vrt
+        dem = handles.get(vrt) or handles.setdefault(vrt, rasterio.open(vrt))
+        fp = plan.tile_path(dest_dir, t.z, t.x, t.y)
+        gone = missing_dem_cells(plan, dem_dir, t, t.z, seen)
+        if gone:
+            return "DEM cell(s) not fetched: " + ", ".join(f"{la},{lo}" for la, lo in gone[:3])
+        if not os.path.isfile(fp):
+            return "missing"
+        b = mercantile.bounds(t)
+        # Every tile at z <= LOWRES_MAX_ZOOM and every tile on the bbox
+        # edge: those are the ones whose square reaches past the region.
+        # Interior tiles at higher zoom get the size rule.
+        edge = (b.west < minlon or b.east > maxlon
+                or b.south < minlat or b.north > maxlat)
+        if t.z <= LOWRES_MAX_ZOOM or edge:
+            checked.add(t)
+            if tile_lost_land(fp, t, dem):
+                return _LOST_LAND
+        return _BLANK_LAND if _blank_over_land(fp, t, dem) else None
+
+    def faults(tiles):
+        return [(t, why) for t in tiles if (why := fault(t))]
+
     try:
-        for z in plan.zooms():
-            vrt = (low_vrt if z <= LOWRES_MAX_ZOOM and low_vrt else glo30_vrt or low_vrt)
-            dem = handles.get(vrt) or handles.setdefault(vrt, rasterio.open(vrt))
-            for t in mercantile.tiles(minlon, minlat, maxlon, maxlat, zooms=z):
-                fp = os.path.join(dest_dir, str(z), str(t.x), f"{t.y}.webp")
-                gone = missing_dem_cells(plan, dem_dir, t, z, seen)
-                if gone:
-                    broken.append((z, t.x, t.y, "DEM cell(s) not fetched: "
-                                   + ", ".join(f"{la},{lo}" for la, lo in gone[:3])))
-                    continue
-                if not os.path.isfile(fp):
-                    broken.append((z, t.x, t.y, "missing"))
-                    continue
-                b = mercantile.bounds(t)
-                # Every tile at z <= LOWRES_MAX_ZOOM and every tile on the
-                # bbox edge: those are the ones whose square reaches past the
-                # region. Interior tiles at higher zoom get the size rule.
-                edge = (b.west < minlon or b.east > maxlon
-                        or b.south < minlat or b.north > maxlat)
-                if z <= LOWRES_MAX_ZOOM or edge:
-                    checked += 1
-                    if tile_lost_land(fp, t, dem):
-                        broken.append((z, t.x, t.y, "0 m over land"))
-                        continue
-                if _blank_over_land(fp, t, dem):
-                    broken.append((z, t.x, t.y, "blank over land"))
+        broken = faults(t for z in plan.zooms()
+                        for t in mercantile.tiles(minlon, minlat, maxlon, maxlat, zooms=z))
+        again = [t for t, why in broken if why in (_LOST_LAND, _BLANK_LAND)]
+        if again:
+            print(f"    Making {len(again)} terrain tiles again that read 0 m over land "
+                  "(left in the cache by another build)...")
+            regenerate_tiles([tile_args(t) for t in again])
+            broken = [b for b in broken if b[1] not in (_LOST_LAND, _BLANK_LAND)] + faults(again)
     finally:
         for h in handles.values():
             h.close()
     if not broken:
         print(f"    Terrain audit passed — every tile's DEM cells are on disk, and "
-              f"{checked} low-zoom/edge tiles match their mosaic at 25 points")
+              f"{len(checked)} low-zoom/edge tiles match their mosaic at 25 points")
         return
     tolerate = int(os.environ.get("TERRAIN_BLANK_TOLERATE", "0") or 0)
-    sample = "\n  ".join(f"z={z} x={x} y={y} ({why})" for z, x, y, why in broken[:5])
+    sample = "\n  ".join(f"z={t.z} x={t.x} y={t.y} ({why})" for t, why in broken[:5])
     if len(broken) <= tolerate:
         print(f"    [WARN] {len(broken)} terrain tile(s) wrong after repair, within "
               f"TERRAIN_BLANK_TOLERATE={tolerate}. Sample:\n  {sample}\n    Continuing.")

@@ -506,9 +506,9 @@ def fold_tiles(mbtiles_path, items: Iterable[tuple[int, int, int, bytes]],
     folder = None
     try:
         if workers > 1:
-            import multiprocessing
-            pool = multiprocessing.get_context("spawn").Pool(
-                workers, initializer=_init_worker, initargs=(str(mbtiles_path), keep_gzip))
+            from streetzim.workers import WorkerPool
+            pool = WorkerPool(workers, initializer=_init_worker,
+                              initargs=(str(mbtiles_path), keep_gzip))
         else:
             folder = Folder(mbtiles_path, keep_gzip)
         it = iter(items)
@@ -538,7 +538,6 @@ def fold_tiles(mbtiles_path, items: Iterable[tuple[int, int, int, bytes]],
             yield from chunk
     finally:
         if pool is not None:
-            pool.terminate()
-            pool.join()
+            pool.kill()
         if folder is not None:
             folder.close()

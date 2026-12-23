@@ -21,8 +21,9 @@ OpenFreeMap's published checksums, one task at a time per file.
 Stdlib only; zimscraperlib's retrying session is used where installed.
 Without it (Python < 3.14), a timeout, a dropped connection, a 429 or a 5xx
 is tried again, ATTEMPTS tries in all (CI's monaco-e2e job timed out on
-Geofabrik now and then); on either path, so is a body that ends before its
-Content-Length. A download resumes where the server allows.
+Geofabrik now and then); on either path, so is a body that stops arriving or
+ends before its Content-Length (the session only retries the request). A
+download resumes where the server allows.
 """
 from __future__ import annotations
 
@@ -149,6 +150,17 @@ class Progress:
         return len(data)
 
 
+def _session_blocks(resp: Any) -> Iterator[bytes]:
+    """The body of a `requests` answer. A connection that breaks halfway is
+    raised by requests under its own names, none of which is a
+    ConnectionError: as IncompleteBody here, it is tried again."""
+    from requests import exceptions as rex
+    try:
+        yield from resp.iter_content(BLOCK)
+    except (rex.ChunkedEncodingError, rex.ConnectionError, rex.Timeout) as e:
+        raise IncompleteBody(f"the body stopped arriving ({e})") from e
+
+
 @contextlib.contextmanager
 def _stream(url: str, headers: dict[str, str]
             ) -> Generator[tuple[int, dict[str, str], Iterator[bytes]], None, None]:
@@ -161,7 +173,7 @@ def _stream(url: str, headers: dict[str, str]
         try:
             resp.raise_for_status()
             yield (int(resp.status_code), dict(resp.headers.items()),
-                   resp.iter_content(BLOCK))
+                   _session_blocks(resp))
         finally:
             resp.close()
         return
@@ -171,8 +183,8 @@ def _stream(url: str, headers: dict[str, str]
 
 
 class IncompleteBody(OSError):
-    """A GET whose body ended before its Content-Length: what arrived is
-    kept in the .part, for the caller to resume or restart."""
+    """A GET whose body broke off or ended before its Content-Length: what
+    arrived is kept in the .part, for the caller to resume or restart."""
 
 
 def _same_validator(value: str) -> str:

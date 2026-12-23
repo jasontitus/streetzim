@@ -94,6 +94,21 @@ def test_gate_verdict(case: str, gate_case: SimpleNamespace, lp: SimpleNamespace
         assert g["checks"]["base_uuid_fits"] is True
 
 
+def test_a_zimcheck_that_is_not_utf8_gets_a_verdict(gate_case: SimpleNamespace, lp: SimpleNamespace,
+                                                    tmp_path: Path) -> None:
+    """It prints links percent-decoded: "caf%E9.html" is not UTF-8. The gate
+    says the pack fails, and why, not a traceback."""
+    said = lpzims.zimcheck_report(gate_case.pack).encode().replace(b"index.html", b"caf\xe9.html", 1)
+    assert b"\xe9" in said
+    (tmp_path / "said").write_bytes(said)
+    zc = tmp_path / "zimcheck"
+    zc.write_text(f'#!/bin/sh\n[ "$1" = --version ] && {{ echo zim-tools 3.8.0; exit 0; }}\n'
+                  f'cat "{tmp_path}/said"\nexit 1\n')
+    zc.chmod(0o755)
+    ok, g = _run(str(TOOLS / "pack_gate.py"), gate_case.pack, str(zc), lp.base)
+    assert ok is False and g["checks"]["zimcheck_official"] is False, g
+
+
 def test_gate_needs_the_base_lineage(gate_case: SimpleNamespace, lp: SimpleNamespace, tmp_path: Path) -> None:
     other = tmp_path / "other.zim"
     lpzims.write_base(other, description="another base")

@@ -14,8 +14,8 @@ Then open http://macstudio.local:8765 on the phone. The page is a table:
     ...
 
 Sorted by modification time (newest first). Clicking the download link
-hands the file off with full HTTP range support, so large ZIMs resume
-correctly if the phone drops the connection.
+hands the file off with HTTP range support (one range a request), so large
+ZIMs resume if the phone drops the connection.
 
 Design choices:
   * Stdlib only (http.server). No flask / uvicorn dependency.
@@ -29,6 +29,7 @@ import argparse
 import datetime
 import html
 import http.server
+import re
 import socketserver
 import sys
 import urllib.parse
@@ -137,6 +138,19 @@ class ZimOnlyHandler(http.server.SimpleHTTPRequestHandler):
             return str(ROOT / "__streetzim_not_found__")
         return str(candidate)
 
+    def _is_zim(self) -> bool:
+        """The request is for a *.zim of the listing; else answers 404."""
+        # Only *.zim files allowed; avoid accidentally exposing logs.
+        name = urllib.parse.unquote(urllib.parse.urlparse(self.path).path).lstrip("/")
+        if "/" in name or "\\" in name or not (name.startswith("osm-") and name.endswith(".zim")):
+            self.send_error(404, "Not found")
+            return False
+        return True
+
+    def do_HEAD(self):
+        if self._is_zim():
+            super().do_HEAD()
+
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             body = render_index()
@@ -149,17 +163,70 @@ class ZimOnlyHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        # Only *.zim files allowed; avoid accidentally exposing logs.
-        parsed_path = urllib.parse.urlparse(self.path).path
-        name = urllib.parse.unquote(parsed_path).lstrip("/")
-        if "/" in name or "\\" in name or ".." in name.split("/"):
+        if self._is_zim():
+            super().do_GET()
+
+    def end_headers(self):
+        self.send_header("Accept-Ranges", "bytes")
+        super().end_headers()
+
+    # Bytes of the answer's body still to send; None: to the end of the file.
+    _left: int | None = None
+
+    def send_head(self):
+        """The stdlib handler ignores Range: it answers a resumed download
+        with the whole file. One range of bytes is answered here; anything
+        else (several, a malformed one, numbers no file reaches, a file
+        changed since) is, as HTTP allows, the whole file. A Range counts
+        for a GET only."""
+        self._left = None
+        m = re.fullmatch(r"\s*bytes\s*=\s*(\d{0,18})\s*-\s*(\d{0,18})\s*", self.headers.get("Range") or "", re.ASCII)
+        if self.command != "GET" or not m or not (m[1] or m[2]):
+            return super().send_head()
+        try:
+            f = open(self.translate_path(self.path), "rb")  # noqa: SIM115 (the caller closes it)
+        except OSError:
             self.send_error(404, "Not found")
+            return None
+        try:
+            st = os.fstat(f.fileno())
+            size, modified = st.st_size, self.date_time_string(int(st.st_mtime))
+            since = self.headers.get("If-Range")
+            first = int(m[1]) if m[1] else max(0, size - int(m[2]))
+            last = min(int(m[2]), size - 1) if m[1] and m[2] else size - 1
+            if (since is not None and since.strip() != modified) or (m[1] and m[2] and int(m[2]) < first):
+                f.close()
+                return super().send_head()
+            if first >= size:
+                f.close()
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return None
+            f.seek(first)
+            self._left = last - first + 1
+            self.send_response(206)
+            self.send_header("Content-Type", self.guess_type(self.path))
+            self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+            self.send_header("Content-Length", str(self._left))
+            self.send_header("Last-Modified", modified)
+            self.end_headers()
+            return f
+        except BaseException:
+            f.close()
+            raise
+
+    def copyfile(self, source, outputfile):
+        if self._left is None:
+            super().copyfile(source, outputfile)
             return
-        if not name.startswith("osm-") or not name.endswith(".zim"):
-            self.send_error(404, "Not found")
-            return
-        # Defer to the stdlib handler for file + range handling.
-        super().do_GET()
+        while self._left > 0:
+            block = source.read(min(1 << 20, self._left))
+            if not block:
+                break                             # the file got shorter
+            outputfile.write(block)
+            self._left -= len(block)
 
     def log_message(self, fmt, *args):
         # Short single-line access log to stderr.

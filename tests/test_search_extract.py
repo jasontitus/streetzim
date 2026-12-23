@@ -115,7 +115,7 @@ def test_empty_mbtiles_produces_empty_search_feed(tmp_path, output_to_disk):
 
 
 def test_failed_worker_cleans_owned_search_partition_scratch(tmp_path, monkeypatch):
-    import multiprocessing
+    from streetzim import search_extract
     from streetzim.search_extract import extract_searchable_features
 
     database = tmp_path / "fixture.mbtiles"
@@ -141,11 +141,7 @@ def test_failed_worker_cleans_owned_search_partition_scratch(tmp_path, monkeypat
                 path.write_text("incomplete worker output")
             raise RuntimeError("search worker failed")
 
-    class Context:
-        def Pool(self, *args):
-            return FailingPool()
-
-    monkeypatch.setattr(multiprocessing, "get_context", lambda *args: Context())
+    monkeypatch.setattr(search_extract, "WorkerPool", lambda workers: FailingPool())
     with pytest.raises(RuntimeError, match="search worker failed"):
         extract_searchable_features(mbtiles_path=str(database), output_dir=str(out))
     assert worker_paths and all(not path.parent.exists() for path in worker_paths)
@@ -211,8 +207,7 @@ def test_location_workers_support_scratch_without_unix_sockets(tmp_path, mode):
                     result = se._finish_features_streaming(str(raw), {str(tmp_path)!r}, 2)
                     expected = 2
                 else:
-                    context = multiprocessing.get_context("spawn")
-                    with patch.object(context, "Pool", InlineTilePool):
+                    with patch.object(se, "WorkerPool", InlineTilePool):
                         result = se.extract_searchable_features(
                             tiles={{(14, 0, 0): b"unused"}}, output_dir={str(tmp_path)!r})
                     expected = 100_001
@@ -334,7 +329,6 @@ def test_search_record_keeps_the_raw_key_internally():
 
 @pytest.mark.parametrize("failure", [False, True])
 def test_small_in_memory_extraction_releases_location_grid(monkeypatch, failure):
-    import multiprocessing
     import streetzim.search_extract as se
 
     class InlinePool:
@@ -347,11 +341,7 @@ def test_small_in_memory_extraction_releases_location_grid(monkeypatch, failure)
         def imap_unordered(self, fn, iterable, **kwargs):
             return map(fn, iterable)
 
-    class Context:
-        def Pool(self, *args):
-            return InlinePool()
-
-    monkeypatch.setattr(multiprocessing, "get_context", lambda *args: Context())
+    monkeypatch.setattr(se, "WorkerPool", lambda workers: InlinePool())
     tile = mvt.encode([{"name": "place", "features": [
         {"geometry": "POINT(1000 3000)", "properties": {"name": "Monte-Carlo"}},
     ]}])
@@ -462,3 +452,45 @@ def test_a_merged_street_knows_the_languages_its_pieces_disagree_on():
     assert m["_names_differ"] == ["fr"]
     # its names stay the survivor's: a build in French still shows one
     assert m["names"] in ({"fr": "Rue A", "ar": "شارع"}, {"fr": "Rue B"})
+
+
+def test_the_place_named_is_the_nearest_on_the_ground(monkeypatch):
+    """At 60 N a degree of longitude is half one of latitude: a town 8 km east
+    (0.15 degrees) is nearer than one 11 km north (0.1)."""
+    import streetzim.search_extract as se
+    grid = {}
+    for name, lat, lon in (("North", 60.1, 20.2), ("East", 60.0, 20.35)):
+        grid.setdefault((int(lon * 2), int(lat * 2)), []).append({"name": name, "lat": lat, "lon": lon})
+    monkeypatch.setattr(se, "_place_grid", grid)
+    assert se._assign_location_batch([{"type": "poi", "lat": 60.0, "lon": 20.2}]) == ["East"]
+    # On the equator the two degrees are alike.
+    monkeypatch.setattr(se, "_place_grid", {(40, 0): [{"name": "North", "lat": 0.1, "lon": 20.2},
+                                                       {"name": "East", "lat": 0.0, "lon": 20.35}]})
+    assert se._assign_location_batch([{"type": "poi", "lat": 0.0, "lon": 20.2}]) == ["North"]
+
+
+@pytest.mark.parametrize("cls,want", [("city", "East"), ("state", "East")])
+def test_the_location_index_names_the_nearest_on_the_ground(tmp_path, monkeypatch, cls, want):
+    """Its cities come from a grid, its states from a scan: both measured in
+    degrees, and at 60 N took a place 17 km north over one 12 km east."""
+    import math
+    from collections import defaultdict
+
+    import streetzim.search_extract as se
+    monkeypatch.setitem(sys.modules, "reverse_geocoder", None)      # the fallback without it
+    tiles = defaultdict(list)
+    for name, lat, lon in (("North", 60.15, 20.2), ("East", 60.0, 20.42)):
+        x = (lon + 180) / 360 * 256
+        y = (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * 256
+        tiles[int(x), int(y)].append({"geometry": f"POINT({int(x % 1 * 4096)} {4096 - int(y % 1 * 4096)})",
+                                      "properties": {"name": name, "class": cls}})
+    path = tmp_path / "t.mbtiles"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE tiles (zoom_level INT, tile_column INT, tile_row INT, tile_data BLOB)")
+    for (x, y), features in tiles.items():
+        con.execute("INSERT INTO tiles VALUES (8, ?, ?, ?)",
+                    (x, 255 - y, mvt.encode([{"name": "place", "features": features}])))
+    con.commit()
+    con.close()
+    lookup = se.build_location_index(str(path))
+    assert lookup and lookup(60.0, 20.2).startswith(want)

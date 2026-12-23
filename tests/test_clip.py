@@ -523,6 +523,7 @@ def test_a_build_starts_and_ends_with_no_clip(poly_file, tmp_path, monkeypatch):
         seen.append((clip.active(), area.osmium_extract_args(BBOX, str(tmp_path))))
         raise RuntimeError("stop")
     monkeypatch.setattr(create_osm_zim, "_acquire_tiles", stop)
+    (tmp_path / "t.mbtiles").touch()
     with pytest.raises(RuntimeError, match="stop"):
         create_osm_zim.main(["--bbox", "28,29,34,32.5", "--name", "T", "--mbtiles", str(tmp_path / "t.mbtiles"),
                              "--output", str(tmp_path / "t.zim")])

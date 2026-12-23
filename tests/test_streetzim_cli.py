@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -414,15 +415,24 @@ def test_main_rejects_bad_metadata_and_existing_output_first(tmp_path, no_networ
     assert no_network == []
 
 
+def _stub_shapefiles(folder):
+    from streetzim.tiles import missing_shapefiles
+    for rel in missing_shapefiles(folder):
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (folder / rel).write_bytes(b"")
+
+
 def test_shapefiles_fetched_only_when_missing(tmp_path, monkeypatch):
-    from streetzim.tiles import required_shapefiles
     runs = []
-    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, check: runs.append(cmd))
+
+    def fetch(cmd):
+        runs.append(cmd)
+        _stub_shapefiles(tmp_path)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", fetch)
     cli.ensure_shapefiles(tmp_path)
     assert len(runs) == 1 and runs[0][-1] == str(tmp_path)
-    for rel in required_shapefiles():
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_bytes(b"")
     cli.ensure_shapefiles(tmp_path)
     assert len(runs) == 1
 
@@ -869,11 +879,8 @@ def test_tilemaker_store_is_under_tmp_and_removed(tmp_path, no_network, monkeypa
     after the build even when tilemaker left its files (killed) and even
     with --keep-temp."""
     import create_osm_zim
-    from streetzim.tiles import required_shapefiles
     shp = tmp_path / "shp"
-    for rel in required_shapefiles():
-        (shp / rel).parent.mkdir(parents=True, exist_ok=True)
-        (shp / rel).write_bytes(b"")
+    _stub_shapefiles(shp)
     seen = []
 
     def builder(argv):

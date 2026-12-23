@@ -8,22 +8,22 @@ ocean tiles (where there's no DEM data, so no tile is expected).
 
 Usage:
     # Satellite (default)
-    python3 verify_satellite_cache.py --region united-states
-    python3 verify_satellite_cache.py --region europe --delete-stubs
-    python3 verify_satellite_cache.py --region africa --list-missing > africa-missing.txt
+    python3 ops/verify_tile_cache.py --region united-states
+    python3 ops/verify_tile_cache.py --region europe --delete-stubs
+    python3 ops/verify_tile_cache.py --region africa --list-missing > africa-missing.txt
 
     # Terrain
-    python3 verify_satellite_cache.py --type terrain --region united-states
-    python3 verify_satellite_cache.py --type terrain --region europe --delete-stubs
+    python3 ops/verify_tile_cache.py --type terrain --region united-states
+    python3 ops/verify_tile_cache.py --type terrain --region europe --delete-stubs
 
     # Custom bbox
-    python3 verify_satellite_cache.py --bbox="-125.0,24.4,-66.9,49.4" --max-zoom 14
+    python3 ops/verify_tile_cache.py --bbox="-125.0,24.4,-66.9,49.4" --max-zoom 14
 """
 import argparse
 import math
-import multiprocessing
 import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
 
 
 def _streetzim_root():
@@ -174,7 +174,7 @@ def tile_has_land(z, x, y, land_cells, dem_cache, min_elev=1):
 
 
 def check_zoom(args):
-    """Scan all tiles at one zoom level. Worker for multiprocessing.
+    """Scan all tiles at one zoom level. Runs in a worker process.
 
     In terrain mode with `accurate=True`, reads the DEM per tile to decide
     whether a tile should exist. In `accurate=False` (satellite mode or
@@ -286,8 +286,9 @@ def main():
     work = [(cache_dir, ext, z, bbox, args.min_size, land_cells, args.accurate)
             for z in range(args.min_zoom, max_zoom + 1)]
     workers = args.workers or min(len(work), (os.cpu_count() or 4))
-    with multiprocessing.Pool(workers) as pool:
-        results = pool.map(check_zoom, work)
+    # Not multiprocessing.Pool: it waits for ever when a worker is killed.
+    with ProcessPoolExecutor(workers) as pool:
+        results = list(pool.map(check_zoom, work))
 
     total_expected = 0
     total_present = 0

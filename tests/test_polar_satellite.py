@@ -356,8 +356,9 @@ def test_a_polar_map_has_blue_marble_whatever_source_is_named(extra, monkeypatch
         raise Far
 
     monkeypatch.setattr(create_osm_zim, "log_viewer_freshness", stop)
+    (tmp_path / "t.mbtiles").touch()
     with pytest.raises(Far):
-        create_osm_zim.main(["--mbtiles", "none.mbtiles", "--bbox=-31,-30,31,30", "--name", "x",
+        create_osm_zim.main(["--mbtiles", str(tmp_path / "t.mbtiles"), "--bbox=-31,-30,31,30", "--name", "x",
                              "--output", str(tmp_path / "x.zim"),
                              "--projection", polar.NAME, "--satellite", "--satellite-dir", "x",
                              "--satellite-zoom", "9", *extra])

@@ -315,8 +315,8 @@ def build(dest_dir, max_zoom, dem_dir, workers=1, say=print):
     say(f"  terrain z{max_zoom}: {len(todo)} squares of {BLOCK} x {BLOCK} tiles to make")
     pool = None
     if workers > 1 and todo:
-        import multiprocessing
-        pool = multiprocessing.get_context("spawn").Pool(workers)
+        from streetzim.workers import WorkerPool
+        pool = WorkerPool(workers)
     try:
         done = 0
         for bx, by, _ in (pool.imap_unordered(_block, todo) if pool else map(_block, todo)):
@@ -335,5 +335,4 @@ def build(dest_dir, max_zoom, dem_dir, workers=1, say=print):
     finally:
         if pool:
             pool.close()
-            pool.join()
     return counts

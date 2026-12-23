@@ -2,6 +2,7 @@
 Wikidata tag extraction (moved verbatim from create_osm_zim.py, which
 re-exports these names)."""
 import json
+import mmap
 import os
 import re as _re
 import shutil
@@ -277,10 +278,19 @@ def _haversine_m(lat1, lon1, lat2, lon2):
     return r * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1 - a)))
 
 
-def _sample_overture_themes_in_cache(search_features, *,
-                                     sample_per_slice: int = 5000):
-    """Sample a search-cache jsonl for ``"source":"overture"`` markers
-    and infer themes (subset of ``["addresses","places"]``).
+# What the two Overture merges mark the records they add with: an address by
+# its subtype (merge_overture_addresses), a place by its source
+# (merge_overture_places). A quote inside a JSON string is escaped, so no
+# name can hold either.
+_OVERTURE_MARKS = {
+    "addresses": (_re.compile(rb'"subtype"\s*:\s*"overture"'), "addr"),
+    "places": (_re.compile(rb'"source"\s*:\s*"overture"'), "poi"),
+}
+
+
+def _sample_overture_themes_in_cache(search_features):
+    """The Overture themes (subset of ``["addresses","places"]``) whose
+    records a search-cache jsonl holds.
 
     Used by the ``--skip-address-extract`` salvage path: the original
     Overture merge ran on a prior build, dataset names live in the
@@ -290,46 +300,29 @@ def _sample_overture_themes_in_cache(search_features, *,
     this the static link in index.html → overture-sources.json stays
     broken and zimcheck rejects the ZIM.
 
-    Reads three slices (head/middle/tail, ~``sample_per_slice`` lines
-    each) since overture features tend to cluster at one end of the
-    cache depending on the merge order.
+    Reads the whole file when a theme is absent, else up to its first
+    record (about two seconds per GB). The records are not at a fixed place in
+    it: the merges append, and a build appends its administrative areas
+    after them, so a sample of head, middle and tail missed them.
     """
     if not isinstance(search_features, str) or not os.path.isfile(search_features):
         return []
-    themes: set[str] = set()
-    try:
-        size = os.path.getsize(search_features)
-        # Head, middle, tail. ~16 MB per slice is plenty.
-        slice_offsets = [0,
-                         max(0, size // 2 - 8 * 1024 * 1024),
-                         max(0, size - 16 * 1024 * 1024)]
-        with open(search_features, "rb") as fh:
-            for off in slice_offsets:
-                if off > 0:
-                    fh.seek(off)
-                    fh.readline()  # discard partial line
-                read = 0
-                while read < sample_per_slice:
-                    line = fh.readline()
-                    if not line:
+    if not os.path.getsize(search_features):
+        return []
+    themes = []
+    with open(search_features, "rb") as fh, \
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        for theme, (mark, kind) in _OVERTURE_MARKS.items():
+            for m in mark.finditer(data):
+                end = data.find(b"\n", m.end())
+                line = data[data.rfind(b"\n", 0, m.start()) + 1:end if end >= 0 else len(data)]
+                try:
+                    if json.loads(line).get("type") == kind:
+                        themes.append(theme)
                         break
-                    read += 1
-                    try:
-                        rec = json.loads(line)
-                    except Exception:
-                        continue
-                    if rec.get("source") != "overture":
-                        continue
-                    if rec.get("type") == "poi":
-                        themes.add("places")
-                    if (rec.get("addr") or rec.get("housenumber")
-                            or rec.get("street")):
-                        themes.add("addresses")
-                    if "places" in themes and "addresses" in themes:
-                        return ["addresses", "places"]
-    except Exception:
-        pass
-    return sorted(themes)
+                except (ValueError, AttributeError):
+                    continue
+    return themes
 
 
 def _load_url_cache(path):
@@ -1012,6 +1005,20 @@ def osm_kind(props, gtype):
     return "other"
 
 
+def _only_a_boundary(props):
+    """An area that is a border and nothing else on the map: a municipality,
+    a constituency, a diocese. No search record is made of it but an
+    administrative area's, which brings its own tags (admin_areas
+    .add_admin_wiki_refs). Parks and islands, which have records, are not."""
+    kinds = set((props.get("boundary") or "no").replace(" ", "").split(";"))
+    return (not kinds & {"no", "national_park", "protected_area", "aboriginal_lands"}
+            and props.get("place") not in ("island", "islet")
+            and not any(props.get(k) for k in ("leisure", "natural", "landuse", "tourism", "amenity",
+                                               "historic", "building", "aeroway", "water", "waterway",
+                                               "shop", "office", "sport", "railway", "man_made",
+                                               "military")))
+
+
 class OsmRef(dict):
     """A lookup entry (extract_wiki_tags_pbf, extract_name_tags_pbf) that
     knows its OSM object's sort (`kind`, osm_kind). The kind is an
@@ -1205,18 +1212,18 @@ def extract_wiki_tags_pbf(pbf_path, bbox=None, precut=False, languages=None):
 
                 geom = feat.get("geometry") or {}
                 gtype = geom.get("type")
-                coords = geom.get("coordinates")
-                if gtype == "Point" and coords:
-                    lon, lat = coords[0], coords[1]
-                elif gtype == "Polygon" and coords and coords[0]:
-                    ring = coords[0]
-                    lon = sum(c[0] for c in ring) / len(ring)
-                    lat = sum(c[1] for c in ring) / len(ring)
-                elif gtype == "LineString" and coords:
-                    mid = coords[len(coords) // 2]
-                    lon, lat = mid[0], mid[1]
-                else:
+                # osmium writes every area as a MultiPolygon: a relation (a
+                # lake, a park, a palace), which has no other geometry, and a
+                # closed way (a building) beside its LineString. Both of the
+                # way's entries stay: its middle, where its record is, and the
+                # corner its line gives. Every title here is resolved and its
+                # article bundled, so a border's stays out.
+                if gtype == "MultiPolygon" and _only_a_boundary(props):
                     continue
+                pt = _point_of(geom)
+                if pt is None:
+                    continue
+                lat, lon = pt
 
                 key = (name.lower(), int(round(lat * 1e4)), int(round(lon * 1e4)))
                 entry = OsmRef(osm_kind(props, gtype))

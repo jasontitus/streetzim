@@ -46,6 +46,7 @@ Gates we enforce:
 from __future__ import annotations
 
 import argparse
+import functools
 import itertools
 import json
 import math
@@ -111,6 +112,7 @@ ZERO_COVERAGE_FAIL = 0.05       # < 5% → build is broken
 PARENT_DROP_FAIL = 0.10         # child < 10% of parent ratio → cliff
 COARSE_ZOOM_CUTOFF = 8          # at or below this, expect full coverage
 BLANK_TILE_BYTES = 500          # any tile ≤ this at deep zoom is fishy
+MAX_TILE_ZOOM = 30              # no slippy-map tile is deeper
 
 
 class Result:
@@ -152,6 +154,31 @@ def _check(name: str, severity: str, fn, *args, **kwargs) -> Result:
 # ---- Individual check implementations -----------------------------------
 
 
+def _first_with_prefix(arc, prefix: str) -> int:
+    """The id of the first content entry whose path is >= ``prefix`` (the
+    entries are in path order)."""
+    lo, hi = 0, arc.entry_count
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if arc._get_entry_by_id(mid).path < prefix:  # pyright: ignore[reportPrivateUsage]
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def _items_with_prefix(arc, prefix: str):
+    """The entries under ``prefix``, in path order, redirects left out. Only
+    those are visited: a country-size map has 35 million entries, and a dozen
+    checks each want one folder of them."""
+    for i in range(_first_with_prefix(arc, prefix), arc.entry_count):
+        e = arc._get_entry_by_id(i)
+        if not e.path.startswith(prefix):
+            return
+        if not e.is_redirect:
+            yield e
+
+
 def _chk_opens(arc) -> str:
     return f"entries={arc.entry_count}"
 
@@ -187,12 +214,9 @@ def _chk_fonts(arc) -> tuple[str, str]:
     fontstacks: set[str] = set()
     ranges_by_stack: dict[str, set[str]] = {}
     total = 0
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
+    for e in _items_with_prefix(arc, "fonts/"):
         p = e.path
-        if not p.startswith("fonts/") or not p.endswith(".pbf"):
+        if not p.endswith(".pbf"):
             continue
         total += 1
         parts = p[len("fonts/"):-len(".pbf")].split("/", 1)
@@ -297,19 +321,8 @@ def _chk_terrain_edge_stripe(arc, cfg) -> tuple[str, str]:
 
     checked = 0
     bad = []
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
-        if not e.path.startswith("terrain/"):
-            continue
-        parts = e.path.split("/")
-        try:
-            z = int(parts[1])
-        except (ValueError, IndexError):
-            continue
-        if z > 7:
-            continue
+    for e in itertools.chain.from_iterable(
+            _items_with_prefix(arc, f"terrain/{z}/") for z in range(8)):
         try:
             data = bytes(e.get_item().content)
             im = Image.open(io.BytesIO(data)).convert("RGB")
@@ -600,11 +613,11 @@ def _chk_geo_shard(cid, i, row, raw: bytes, part: list) -> str | None:
     return None
 
 
-def _chk_routing_sample(arc, cfg, zim_path: str) -> tuple[str, str]:
+def _chk_routing_sample(arc, cfg, zim_path: str, load=None) -> tuple[str, str]:
     """Pick two on-map points and attempt an A* route. If the graph
     loads but no sample route can find a path within reasonable
     effort, the graph is structurally corrupt (e.g. disconnected
-    components)."""
+    components). ``load``: load_from_zim, or validate's one-graph cache of it."""
     if not cfg.get("hasRouting"):
         return ("skip", "hasRouting=False")
     try:
@@ -613,7 +626,7 @@ def _chk_routing_sample(arc, cfg, zim_path: str) -> tuple[str, str]:
     except Exception as exc:
         return ("warn", f"test harness not importable ({exc})")
     try:
-        g = load_from_zim(zim_path)
+        g = (load or load_from_zim)(zim_path)
     except Exception as exc:
         # Spatial ZIMs throw a clear "use load_spatial_from_zim" hint;
         # try that before giving up.
@@ -665,12 +678,7 @@ def _chk_satellite_coverage(arc, cfg) -> tuple[str, str]:
     # Count by zoom + sample non-empty.
     by_zoom: dict[int, int] = {}
     empty_by_zoom: dict[int, int] = {}
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
-        if not e.path.startswith("satellite/"):
-            continue
+    for e in _items_with_prefix(arc, "satellite/"):
         parts = e.path.split("/")
         try:
             z = int(parts[1])
@@ -701,12 +709,7 @@ def _chk_vector_coverage(arc) -> tuple[str, str]:
     rendering at that level."""
     by_zoom: dict[int, int] = {}
     empty_by_zoom: dict[int, int] = {}
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
-        if not e.path.startswith("tiles/"):
-            continue
+    for e in _items_with_prefix(arc, "tiles/"):
         parts = e.path.split("/")
         try:
             z = int(parts[1])
@@ -754,12 +757,9 @@ def _chk_overture_fields(arc, cfg) -> tuple[str, str]:
     # phone / brand fields and produced a spurious warning.
     sample_path = None
     fallback_path = None
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
+    for e in _items_with_prefix(arc, "search-data/"):
         p = e.path
-        if p.startswith("search-data/") and p.endswith(".json") and p != "search-data/manifest.json":
+        if p.endswith(".json") and p != "search-data/manifest.json":
             prefix = p[len("search-data/"):-len(".json")]
             # Tier leaves hold one record type: "ca~r~a" is addresses and
             # "ca~r~s" streets (plus their hash children, "ca~r~a-3"), and
@@ -928,19 +928,6 @@ KIWIX_SEARCH_PROBES = ("park", "station", "street", "lake")
 KIWIX_SEARCH_MEND = ("rewrite it with the viewer-swap retrofit's --rebuild-search "
                      "--rebuild-xapian --tmp DIR (the command: "
                      "docs/search-prefix-locality.md, \"Kiwix's own search\")")
-
-
-def _first_with_prefix(arc, prefix: str) -> int:
-    """The id of the first content entry whose path is >= ``prefix`` (the
-    entries are in path order)."""
-    lo, hi = 0, arc.entry_count
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if arc._get_entry_by_id(mid).path < prefix:  # pyright: ignore[reportPrivateUsage]
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo
 
 
 def _spread(arc, prefix: str, end: str, n: int, want=lambda e: True,
@@ -1183,13 +1170,9 @@ def _chk_vector_tiles(arc) -> tuple[str, str]:
     if not probes:
         # Fall back to a wider linear scan — still finds z14 on regions
         # where the entry order happens to list it early enough.
-        for i in range(arc.entry_count):
-            e = arc._get_entry_by_id(i)
-            if e.is_redirect:
-                continue
-            if e.path.startswith("tiles/14/"):
-                probes = [e.path]
-                break
+        for e in _items_with_prefix(arc, "tiles/14/"):
+            probes = [e.path]
+            break
     hits = []
     misses = ["tiles/0/0/0.pbf=missing"] if z0 is None else []
     for p in probes:
@@ -1232,14 +1215,8 @@ def _chk_vector_tiles(arc) -> tuple[str, str]:
 
 def _chk_satellite(arc, cfg) -> tuple[str, str]:
     has = bool(cfg.get("hasSatellite"))
-    sample = None
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
-        if e.path.startswith("satellite/"):
-            sample = e.path
-            break
+    first = next(_items_with_prefix(arc, "satellite/"), None)
+    sample = first.path if first is not None else None
     if has and sample is None:
         return ("fail", "hasSatellite=True but no satellite tiles found")
     if not has and sample is not None:
@@ -1252,14 +1229,8 @@ def _chk_satellite(arc, cfg) -> tuple[str, str]:
 
 def _chk_terrain(arc, cfg) -> tuple[str, str]:
     has = bool(cfg.get("hasTerrain"))
-    sample = None
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
-        if e.path.startswith("terrain/"):
-            sample = e.path
-            break
+    first = next(_items_with_prefix(arc, "terrain/"), None)
+    sample = first.path if first is not None else None
     if has and sample is None:
         return ("fail", "hasTerrain=True but no terrain tiles found")
     if not has and sample is not None:
@@ -1369,10 +1340,7 @@ def _chk_routing_kiwix_compat(arc, cfg) -> tuple[str, str]:
         pass
     chunk_count = 0
     chunk_bytes = 0
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
+    for e in _items_with_prefix(arc, "routing-data/"):
         if e.path.startswith("routing-data/graph-chunk-") and e.path.endswith(".bin"):
             chunk_count += 1
             chunk_bytes += e.get_item().size
@@ -1442,18 +1410,8 @@ def _chk_tile_corners(arc) -> tuple[str, str]:
     truncated these would be invisible except at a dateline-crossing
     region (none today, but future-proofing)."""
     # Pick the highest z present (cheap, don't scan all).
-    max_z = -1
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
-        if e.path.startswith("tiles/"):
-            try:
-                z = int(e.path.split("/")[1])
-                if z > max_z:
-                    max_z = z
-            except (ValueError, IndexError):
-                pass
+    max_z = next((z for z in range(MAX_TILE_ZOOM, -1, -1)
+                  if next(_items_with_prefix(arc, f"tiles/{z}/"), None) is not None), -1)
     if max_z < 0:
         return ("skip", "no tiles/")
     n = 1 << max_z
@@ -1704,7 +1662,35 @@ def _chk_search_data_sizes(arc) -> tuple[str, str]:
     return ("pass", detail)
 
 
+def _chk_category_shards(arc) -> tuple[str, str]:
+    """Every shard the category manifest declares is in the ZIM. One missing
+    fails the ZIM: the Find page then silently stops naming the nearest city,
+    and no other check notices."""
+    try:
+        data = bytes(arc.get_entry_by_path("category-index/manifest.json").get_item().content)
+    except Exception:
+        return ("skip", "no category manifest")
+    mani = json.loads(data)
+    sharded = (mani.get("category_shards") or {}) if isinstance(mani, dict) else {}
+    if not sharded:
+        return ("skip", "no sharded category")
+    n = 0
+    for slug, meta in sharded.items():
+        subs = (meta or {}).get("sub_chunks") or []
+        if not subs:
+            return ("fail", f"category_shards.{slug} declares no shards")
+        absent = [s for s in subs if not arc.has_entry_by_path(f"category-index/{slug}-{s}.json")]
+        if absent:
+            return ("fail",
+                    f"category_shards.{slug}: {len(absent)} shard(s) missing "
+                    f"from the ZIM, first {slug}-{absent[0]}.json")
+        n += len(subs)
+    return ("pass", f"{len(sharded)} sharded categories, {n} shards present")
+
+
 def _chk_category_index(arc) -> tuple[str, str]:
+    """The category files a viewer fetches whole are not too big (a warning
+    even over the "fail" cap: published maps are, and still work)."""
     try:
         data = bytes(arc.get_entry_by_path("category-index/manifest.json").get_item().content)
     except Exception:
@@ -1726,28 +1712,6 @@ def _chk_category_index(arc) -> tuple[str, str]:
     # chip path still loads. Scanning every slug failed brazil on
     # water.json=102 MB, which nothing ever loads.
     sharded = (mani.get("category_shards") or {}) if isinstance(mani, dict) else {}
-    # A sharded category is only safe if its shards are actually there: a
-    # manifest that declares category_shards.place while the place-g*.json
-    # entries went missing would pass every other check while the Find page
-    # silently stopped naming the nearest city.
-    for slug, meta in sharded.items():
-        subs = (meta or {}).get("sub_chunks") or []
-        if not subs:
-            return ("fail",
-                    f"category_shards.{slug} declares no shards")
-        def _missing(suffix: str) -> bool:
-            try:
-                # Called only within this iteration, so the current slug.
-                arc.get_entry_by_path(f"category-index/{slug}-{suffix}.json")  # noqa: B023
-                return False
-            except Exception:
-                return True
-
-        absent = [s for s in subs if _missing(s)]
-        if absent:
-            return ("fail",
-                    f"category_shards.{slug}: {len(absent)} shard(s) missing "
-                    f"from the ZIM, first {slug}-{absent[0]}.json")
     watched = [s for s in ("place", "poi", "park")
                if isinstance(cats, dict) and s in cats and s not in sharded]
     biggest = (0, "")
@@ -1784,7 +1748,7 @@ def _chk_streetzim_meta(arc) -> tuple[str, str]:
             f"hasRouting={meta.get('hasRouting')}")
 
 
-def _chk_routing(arc, cfg, zim_path: str) -> tuple[str, str]:
+def _chk_routing(arc, cfg, zim_path: str, load=None) -> tuple[str, str]:
     """Validate routing layout: monolithic, chunked, or spatial. Catches
     the big-cluster (>500MB) and chunk-size regressions."""
     has = bool(cfg.get("hasRouting"))
@@ -1798,12 +1762,7 @@ def _chk_routing(arc, cfg, zim_path: str) -> tuple[str, str]:
     # Check cluster-size guard on every routing-data entry
     too_big = []
     routing_total = 0
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
-        if not e.path.startswith("routing-data/"):
-            continue
+    for e in _items_with_prefix(arc, "routing-data/"):
         try:
             size = e.get_item().size
         except Exception:
@@ -1846,7 +1805,7 @@ def _chk_routing(arc, cfg, zim_path: str) -> tuple[str, str]:
         else:
             from streetzim.routing.reader import load_from_zim
             from streetzim.routing.astar import find_route
-            g = load_from_zim(zim_path)
+            g = (load or load_from_zim)(zim_path)
             s, e = 0, min(g.num_nodes - 1, 1000)
             r = find_route(g, s, e, max_pops=500_000)
             status = "ok" if r else "unreachable"
@@ -1956,19 +1915,11 @@ def _audit_tiles(arc) -> tuple[str, str]:
     # (44 B WebP of all-zero elevation). We still record satellite-tiny
     # tiles for the reporter but don't gate on them.
     blanks: dict[tuple[str, int], list[tuple[str, int]]] = {}
-    for i in range(arc.entry_count):
-        e = arc._get_entry_by_id(i)
-        if e.is_redirect:
-            continue
+    kinds = {"satellite/": "satellite", "terrain/": "terrain", "tiles/": "vector"}
+    for e in itertools.chain.from_iterable(_items_with_prefix(arc, k) for k in kinds):
         path = e.path
-        if path.startswith("tiles/"):
-            kind, rest = "vector", path[6:]
-        elif path.startswith("satellite/"):
-            kind, rest = "satellite", path[10:]
-        elif path.startswith("terrain/"):
-            kind, rest = "terrain", path[8:]
-        else:
-            continue
+        folder, _, rest = path.partition("/")
+        kind = kinds[folder + "/"]
         slash = rest.find("/")
         if slash < 0:
             continue
@@ -2123,7 +2074,7 @@ _ZIMCHECK_KNOWN_FALSE_POSITIVE_PAIRS = (
 def _zimcheck_timeout() -> float:
     """zimcheck's time limit in seconds: STREETZIM_ZIMCHECK_TIMEOUT when it is
     a positive number up to a day (larger makes subprocess.run raise, which
-    would read as "zimcheck unrunnable (skipped)"), else 5400. zimru on the
+    would read as "zimcheck unrunnable"), else 5400. zimru on the
     35 GB and 61 GB maps ran past 1800 s while builds shared the disk
     (2026-10-18), and united-states took 5,727 s on 10-19: 5400 still leaves
     the driver's `timeout 10800` room for the other checks. A caller's own
@@ -2144,8 +2095,11 @@ def _chk_zimcheck_external(zim_path: str) -> tuple[str, str]:
     months until 2026-04-26 when a user ran zimcheck against an upload
     and reported it failing).
 
-    Skips gracefully when zimcheck isn't installed or its libzim/xapian
-    linkage is broken — the in-house checks still run.
+    Skips when zimcheck isn't installed or cannot start (its libzim/xapian
+    linkage is broken) — the in-house checks still run — unless
+    STREETZIM_REQUIRE_ZIMCHECK=1, which makes that a failure. A zimcheck that
+    started must reach its verdict: a crash, an out-of-memory kill or no
+    output is a failure, never a pass.
     """
     import shutil
     import subprocess
@@ -2170,13 +2124,16 @@ def _chk_zimcheck_external(zim_path: str) -> tuple[str, str]:
     else:
         bin_path = shutil.which("zimcheck")
         kind = "libzim zimcheck"
+    def cannot_run(why: str) -> tuple[str, str]:
+        if os.environ.get("STREETZIM_REQUIRE_ZIMCHECK") == "1":
+            return "fail", f"{why} (STREETZIM_REQUIRE_ZIMCHECK=1)"
+        return "skip", why
+
     if not bin_path:
         # "pass" here silently lost the link checker that caught the
         # search/<slug>.html bug. Report a skip (visible in the summary)
         # and let release hosts insist on it via STREETZIM_REQUIRE_ZIMCHECK=1.
-        if os.environ.get("STREETZIM_REQUIRE_ZIMCHECK") == "1":
-            return "fail", "zimcheck binary not on PATH (STREETZIM_REQUIRE_ZIMCHECK=1)"
-        return "skip", "zimcheck binary not on PATH (install kiwix-tools / zimru on release hosts)"
+        return cannot_run("zimcheck binary not on PATH (install kiwix-tools / zimru on release hosts)")
     # Homebrew's zimcheck on macOS links against an older xapian than
     # what's installed; the patched libzim under
     # python-libzim/libzim/libzim.dylib has the missing symbol. Try
@@ -2197,18 +2154,33 @@ def _chk_zimcheck_external(zim_path: str) -> tuple[str, str]:
     # STREETZIM_ZIMCHECK_TIMEOUT for more (_zimcheck_timeout).
     timeout = _zimcheck_timeout()
     try:
+        # It prints links percent-decoded: "caf%E9.html" is not UTF-8.
         proc = subprocess.run([bin_path, zim_path], capture_output=True,
-                              text=True, env=env, timeout=timeout)
+                              encoding="utf-8", errors="replace", env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "fail", f"zimcheck timed out after {timeout:g} s"
-    except Exception as exc:
-        return "pass", f"zimcheck unrunnable: {exc} (skipped)"
+    except OSError as exc:
+        return cannot_run(f"zimcheck unrunnable: {exc}")
     out = (proc.stdout or "") + "\n" + (proc.stderr or "")
     # If zimcheck itself can't load (xapian symbol mismatch etc.),
     # the binary exits early with a dyld error — treat as skipped
     # so a broken local install doesn't hard-fail the whole pipeline.
-    if "Symbol not found" in out or ("dyld" in out and "Library not loaded" in out):
-        return "pass", "zimcheck binary failed to load libraries (skipped)"
+    # (macOS's messages, then Linux's.)
+    if "Overall Test Status:" not in out and (
+            "Symbol not found" in out or ("dyld" in out and "Library not loaded" in out)
+            or "error while loading shared libraries" in out or "symbol lookup error" in out):
+        return cannot_run("zimcheck binary failed to load libraries")
+    # zim-tools (3.2 and 3.8) and zimru both end with "Overall Test Status:
+    # Pass" or "Fail" (tests/langpack/test_run_gates.py says so of zimru's),
+    # and exit 0 only for Pass. The last such line counts: an earlier one may
+    # be a link it quotes. As tools/langpack/gatelib.py zimcheck_log_passed.
+    verdicts = [ln for ln in out.splitlines() if "Overall Test Status:" in ln]
+    if proc.returncode < 0 or not verdicts:
+        how = (f"was killed by signal {-proc.returncode}" if proc.returncode < 0
+               else f"exited {proc.returncode} without a verdict")
+        said = out.strip().splitlines()
+        return "fail", f"zimcheck {how}" + (f"; last line: {said[-1].strip()[:200]}" if said else "")
+    passed = verdicts[-1].strip().endswith("Overall Test Status: Pass")
     # zimcheck groups errors into multi-line blocks: a "[ERROR] Foo:"
     # header followed by indented child lines. zimru's "Invalid internal
     # links found:" block can contain MANY sub-blocks separated by
@@ -2216,6 +2188,7 @@ def _chk_zimcheck_external(zim_path: str) -> tuple[str, str]:
     # the parser must capture all of them under the same header so the
     # filter can categorize each sub-block as known-FP or unknown.
     real_blocks = []
+    n_blocks = 0
     cur_header = None
     cur_body = []
 
@@ -2291,8 +2264,10 @@ def _chk_zimcheck_external(zim_path: str) -> tuple[str, str]:
         return any(header.startswith("[ERROR] " + p) for p in prefixes)
 
     def _maybe_keep(header, body):
+        nonlocal n_blocks
         if not header:
             return
+        n_blocks += 1
         # zimru per-line format: `[ERROR] Empty article: tiles/X/Y/Z.pbf`.
         # libzim block format: `[ERROR] Empty articles:` + indented
         # `  Entry tiles/... is empty` children. Both are legit when
@@ -2354,8 +2329,11 @@ def _chk_zimcheck_external(zim_path: str) -> tuple[str, str]:
         return "fail", (
             f"{len(real_blocks)} unexpected zimcheck block(s): "
             f"{sample}{more}")
-    if "Overall Test Status: Pass" in out:
+    if passed and proc.returncode == 0:
         return "pass", f"{kind} Pass"
+    if passed or not n_blocks:
+        return "fail", (f"zimcheck exited {proc.returncode} and said {verdicts[-1].strip()!r}, "
+                        "with no error block to explain it")
     return "pass", (f"{kind} flagged only known-OK patterns "
                     "(empty ocean tiles + mcpzim-places false positive)")
 
@@ -2364,6 +2342,13 @@ def _populate_results(results, arc, zim_path, audit_tiles):
     """Run all checks against an open Archive. Pulled out so the
     external zimcheck check (which doesn't take an Archive handle)
     can be added in the same flow without copy-pasting the rest."""
+    # Two checks route on a monolithic graph (gigabytes on a big map): it is
+    # read and parsed once. A failed load is not kept; each check reports it.
+    @functools.lru_cache(maxsize=1)
+    def load_graph(path: str):
+        from streetzim.routing.reader import load_from_zim
+        return load_from_zim(path)
+
     results.append(_check("zim_opens", "error", _chk_opens, arc))
     results.append(_check("metadata_required", "error", _chk_metadata, arc))
     results.append(_check("illustration", "error", _chk_illustration, arc))
@@ -2400,12 +2385,16 @@ def _populate_results(results, arc, zim_path, audit_tiles):
     results.append(_check("tile_corners", "warn",
                           _chk_tile_corners, arc))
     results.append(_check("routing_sample", "warn",
-                          _chk_routing_sample, arc, cfg, zim_path))
+                          _chk_routing_sample, arc, cfg, zim_path, load_graph))
     results.append(_check("search_data_sizes", "error",
                           _chk_search_data_sizes, arc))
+    results.append(_check("category_shards", "error", _chk_category_shards, arc))
     results.append(_check("category_index", "warn", _chk_category_index, arc))
     results.append(_check("streetzim_meta", "warn", _chk_streetzim_meta, arc))
-    results.append(_check("routing", "error", _chk_routing, arc, cfg, zim_path))
+    results.append(_check("routing", "error", _chk_routing, arc, cfg, zim_path, load_graph))
+    # Nothing below routes: let the graph go, or zimcheck, a process of its
+    # own, has that much less memory.
+    load_graph.cache_clear()
     if audit_tiles:
         results.append(_check("tile_coverage", "error", _audit_tiles, arc))
     # External zimcheck — Kiwix's official validator. Catches bugs

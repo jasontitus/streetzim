@@ -13,7 +13,6 @@ resources/ or an installed wheel's copy (streetzim/paths.py).
 import os
 import re
 import subprocess
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
@@ -348,30 +347,15 @@ COPERNICUS_DEM_URL_GLO90 = (
 
 
 def download_file(url, dest, desc=None):
-    """Download a file with progress indication."""
-    desc = desc or os.path.basename(dest)
-    print(f"  Downloading {desc}...")
-    print(f"    URL: {url}")
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "create_osm_zim/1.0"})
-        with urllib.request.urlopen(req) as resp:
-            total = int(resp.headers.get("Content-Length", 0))
-            downloaded = 0
-            with open(dest, "wb") as f:
-                while True:
-                    chunk = resp.read(1024 * 1024)  # 1MB chunks
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if total > 0:
-                        pct = downloaded * 100 // total
-                        mb = downloaded / (1024 * 1024)
-                        print(f"\r    {mb:.1f} MB ({pct}%)", end="", flush=True)
-            print()
-    except Exception as e:
-        print(f"\n    Error downloading: {e}")
-        raise
+    """Download `url` to `dest`: tried again after a dropped connection,
+    checked against its Content-Length, and in place only when complete
+    (streetzim/download.py)."""
+    from pathlib import Path
+    from streetzim.download import fetch_resumable
+    print(f"  Downloading {desc or os.path.basename(dest)}...")
+    # Not trust_preseeded: a file at `dest` that no download of ours left
+    # there was always replaced.
+    fetch_resumable(url, Path(dest), user_agent="create_osm_zim/1.0", trust_preseeded=False)
 
 
 # Decimal places kept for search-record coordinates. 5 dp is ~1.1 m at the

@@ -364,3 +364,76 @@ def test_the_lookup_from_osm_finds_the_tile_feature(tmp_path):
         " </node>\n</osm>\n", encoding="utf-8")
     refs = extract_wiki_tags_pbf(str(osm), precut=True)
     assert W.feature_wiki(athens(), refs) == {"wikipedia": "el:Αθήνα", "wikidata": "Q1524"}
+
+
+# --- areas: osmium exports each as a MultiPolygon ---------------------------
+
+def _square(first, lat, lon, half=0.0002):
+    """Four nodes, ids from ``first``, 22 m around (lat, lon)."""
+    return "".join(f" <node id='{first + i}' version='1' lat='{lat + a * half:.7f}' lon='{lon + o * half:.7f}'/>\n"
+                   for i, (a, o) in enumerate(((-1, -1), (-1, 1), (1, 1), (1, -1))))
+
+
+def _ring(way, first, tags=""):
+    refs = "".join(f"<nd ref='{first + i % 4}'/>" for i in range(5))
+    return f" <way id='{way}' version='1'>{refs}{tags}</way>\n"
+
+
+@pytest.mark.parametrize(("more", "border"), [
+    ({}, True), ({"place": "town"}, True), ({"shop": "mall"}, False), ({"sport": "golf"}, False),
+    ({"boundary": "national_park; protected_area"}, False), ({"boundary": "political;census"}, True),
+    ({"boundary": ""}, False)])
+def test_what_is_a_border_and_nothing_else(more, border):
+    from streetzim.addresses import _only_a_boundary
+    assert _only_a_boundary({"boundary": "administrative", **more}) is border
+
+
+@pytest.mark.skipif(not shutil.which("osmium"), reason="osmium CLI not on PATH")
+def test_a_border_brings_no_article(tmp_path):
+    """Every title of the lookup is bundled: a constituency's, which no
+    record shows, is not in it. A national park and an island are."""
+    from streetzim.addresses import extract_wiki_tags_pbf
+    areas = {"Seat": (("boundary", "political"),), "Town": (("boundary", "administrative"), ("place", "town")),
+             "Reserve": (("boundary", "national_park"),),
+             "Isle": (("boundary", "administrative"), ("place", "island"))}
+    pbf = tmp_path / "t.osm"
+    pbf.write_text(
+        "<?xml version='1.0' encoding='UTF-8'?>\n<osm version='0.6' generator='t'>\n"
+        + "".join(_square(1 + 10 * i, 46.2 + i / 10, 6.1) for i in range(4))
+        + "".join(_ring(100 + i, 1 + 10 * i) for i in range(4))
+        + "".join(f" <relation id='{200 + i}' version='1'><member type='way' ref='{100 + i}' role='outer'/>"
+                  + "".join(f"<tag k='{k}' v='{v}'/>" for k, v in (
+                      ("type", "boundary"), ("name", name), ("wikipedia", f"en:{name}"), *more))
+                  + "</relation>\n" for i, (name, more) in enumerate(areas.items()))
+        + "</osm>\n", encoding="utf-8")
+    refs = extract_wiki_tags_pbf(str(pbf), precut=True)
+    assert sorted(e["wikipedia"] for e in refs.values()) == ["en:Isle", "en:Reserve"]
+
+
+@pytest.mark.skipif(not shutil.which("osmium"), reason="osmium CLI not on PATH")
+def test_a_lake_a_park_and_a_museum_mapped_as_areas_are_found(tmp_path):
+    """A relation has no geometry but its area, and a building's record is at
+    its middle, not at the corner its line gives."""
+    from streetzim.addresses import extract_wiki_tags_pbf
+
+    def tags(name, qid, *more):
+        return "".join(f"<tag k='{k}' v='{v}'/>" for k, v in (("name", name), ("wikidata", qid), *more))
+    pbf = tmp_path / "t.osm"
+    pbf.write_text(
+        "<?xml version='1.0' encoding='UTF-8'?>\n<osm version='0.6' generator='t'>\n"
+        + _square(1, 46.2, 6.1) + _square(11, 46.3, 6.2) + _square(21, 46.4, 6.3)
+        + _ring(100, 1, tags("Museum", "Q1", ("building", "yes"), ("tourism", "museum")))
+        + _ring(101, 11) + _ring(102, 21)
+        + "".join(f" <relation id='{r}' version='1'><member type='way' ref='{w}' role='outer'/>"
+                  f"<tag k='type' v='multipolygon'/>{t}</relation>\n"
+                  for r, w, t in ((200, 101, tags("Park", "Q2", ("leisure", "park"))),
+                                  (201, 102, tags("Lake", "Q3", ("natural", "water")))))
+        + "</osm>\n", encoding="utf-8")
+    refs = extract_wiki_tags_pbf(str(pbf), precut=True)
+    for name, kind, qid, lat, lon in (("Museum", "poi", "Q1", 46.2, 6.1), ("Park", "park", "Q2", 46.3, 6.2),
+                                      ("Lake", "water", "Q3", 46.4, 6.3)):
+        wiki = W.feature_wiki({"name": name, "type": kind, "lat": lat, "lon": lon}, refs)
+        assert wiki == {"wikidata": qid}, (name, refs)
+    # The museum keeps its line's key too (its middle vertex, the ring's third).
+    assert refs[("museum", 462002, 61002)] == {"wikidata": "Q1"}
+    assert {refs[k].kind for k in refs if k[0] == "lake"} == {"water"}

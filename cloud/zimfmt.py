@@ -202,12 +202,6 @@ def _decompress(comp: int, data) -> bytes:
     raise ValueError(f"unsupported cluster compression {comp}")
 
 
-def parse_cluster_body(body: bytes) -> tuple[list[int], bool]:
-    """Return (offsets, extended) for a decompressed cluster body (without
-    the leading info byte). offsets has n+1 entries."""
-    raise NotImplementedError  # replaced below (needs the info byte)
-
-
 @dataclass
 class ClusterInfo:
     index: int

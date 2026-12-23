@@ -353,3 +353,19 @@ def test_zimcheck_findings_compare_across_entry_counts():
     dst = "[ERROR] Invalid internal links found: 87\n  search/b.html: index.html#map=2\n"
     assert _zimcheck_findings(dst) <= _zimcheck_findings(src)
     assert not _zimcheck_findings("[ERROR] Missing mandatory metadata: Name\n") <= _zimcheck_findings(src)
+
+
+def test_verify_derived_reads_a_zimcheck_that_is_not_utf8(fixture_zim, tmp_path, monkeypatch, capsys):
+    """zimcheck prints links percent-decoded ("caf%E9.html"): what the source
+    has too is no fault of the derived file, and must not stop the tool."""
+    from cloud import verify_derived
+    (tmp_path / "said").write_bytes(b"[ERROR] Invalid internal links found: 1\n- caf\xe9.html\n")
+    zimcheck = tmp_path / "zimcheck"
+    zimcheck.write_text(f'#!/bin/sh\ncat "{tmp_path}/said"\nexit 1\n')
+    zimcheck.chmod(0o755)
+    monkeypatch.setenv("ZIMCHECK_BIN", str(zimcheck))
+    src = str(fixture_zim[0])
+    monkeypatch.setattr(sys, "argv", ["verify_derived.py", src, src])
+    verify_derived.main()
+    out = capsys.readouterr().out
+    assert "nothing the source does not have" in out and out.rstrip().endswith(("PASS", "FAIL"))

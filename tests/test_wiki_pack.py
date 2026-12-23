@@ -564,6 +564,17 @@ def test_the_gate_fails_a_dangling_link(tmp_path: Path, link: str) -> None:
     assert res["zimcheck_findings"].get("url_internal") == 1, res
 
 
+def test_the_gate_reads_a_zimcheck_that_is_not_utf8(world: Any, tmp_path: Path) -> None:
+    """It prints links percent-decoded: "caf%E9.html" is not UTF-8."""
+    row = b'{"check": "url_internal", "level": "ERROR", "message": "caf\xe9.html", "links": ["caf\xe9.html"]}'
+    (tmp_path / "said").write_bytes(b'{"status": false, "logs": [' + row + b"]}")
+    zimcheck = tmp_path / "zimcheck"
+    zimcheck.write_text(f'#!/bin/sh\ncat "{tmp_path}/said"\nexit 1\n')
+    zimcheck.chmod(0o755)
+    res = wiki_pack.check_pack(world["pack"], LANG, str(zimcheck))
+    assert not res["ok"] and res["zimcheck_findings"] == {"url_internal": 1}, res
+
+
 def test_cli_rejects_an_unknown_language(capsys: pytest.CaptureFixture[str]) -> None:
     assert wiki_pack.main(["b.zim", "--lang", "xx", "--source", "s.zim", "--region", "r"]) == 2
     assert "unsupported language" in capsys.readouterr().err
@@ -782,3 +793,102 @@ def test_load_text_cache_filters_by_qid(tmp_path: Path) -> None:
     assert wiki_pack._load_text_cache(p, {"Q10", "Q7"}) == {"Q10": ("b", "")}
     assert wiki_pack._load_text_cache(p) == {"Q1": ("a", ""), "Q10": ("b", ""), "Q100": ("c", "d")}
     assert wiki_pack._load_text_cache(tmp_path / "none.jsonl", {"Q1"}) == {}
+
+
+def test_the_processes_change_nothing_in_the_pack(world: dict[str, Any], tmp_path: Path) -> None:
+    def contents(jobs: int) -> list[tuple[str, str, bytes]]:
+        out = tmp_path / f"{jobs}.zim"
+        wiki_pack.build_pack(world["base"], lang=LANG, source=world["src"], region="testland", output=out,
+                             cache_dir=world["cache"], fetch=world["fetch"], jobs=jobs, date="2026-10-13",
+                             log=lambda m: None)
+        a = Archive(out)
+        entries = (a._get_entry_by_id(i) for i in range(a.entry_count))
+        return [(e.path, e.title, bytes(e.get_item().content)) for e in entries]
+    alone = contents(1)
+    assert len(alone) > 5 and contents(3) == alone
+
+
+def test_results_are_taken_in_order_as_soon_as_they_can_be() -> None:
+    taken: list[int] = []
+
+    def early() -> Any:
+        for k in (1, 0, 3, 4, 2):
+            yield k, k * 10
+            taken.append(k)
+    results = wiki_pack._in_order(early())
+    assert next(results) == 0 and taken == [1]
+    assert list(results) == [10, 20, 30, 40]
+
+
+def test_a_killed_worker_ends_the_build_with_a_reason(world: dict[str, Any], tmp_path: Path) -> None:
+    """The out-of-memory killer took one: multiprocessing.Pool waited for its
+    articles for ever."""
+    import subprocess
+    program = tmp_path / "program.py"
+    program.write_text(f"""
+import os, signal, sys
+sys.path.insert(0, {str(ROOT)!r})
+from pathlib import Path
+from streetzim import wiki_pack
+
+def die(c):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+wiki_pack._page = die
+if __name__ == "__main__":
+    try:
+        wiki_pack.build_pack({str(world["base"])!r}, lang="fr", source={str(world["src"])!r}, region="testland",
+                             output={str(tmp_path / "x.zim")!r}, cache_dir=Path({str(world["cache"])!r}),
+                             offline=True, text=False, jobs=2)
+    except RuntimeError as e:
+        print("failed:", e)
+""", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(program)], capture_output=True, text=True, timeout=60)
+    assert "failed: a process reading articles was killed" in r.stdout and "--jobs" in r.stdout, r.stderr
+    assert not (tmp_path / "x.zim").exists()
+
+
+# ---- the dumps' download ----------------------------------------------------
+
+@pytest.fixture
+def dumps(monkeypatch):
+    """dumps.wikimedia.org, on this machine, with one table of frwiki."""
+    from streetzim import download
+    from tests.test_mbtiles_download import Server
+    server = Server(os.urandom(300_000), "/frwiki-latest-page.sql.gz")
+    for k in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setattr(download, "RETRY_WAIT", 0)
+    monkeypatch.setattr(wiki_pack, "DUMPS_URL", server.base + "/{site}-latest-{table}.sql.gz")
+    yield server
+    server.close()
+
+
+def _part(cache: Path, data: bytes) -> Path:
+    part = cache / "dumps" / "frwiki-latest-page.sql.gz.part"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(data)
+    return part
+
+
+def test_a_dump_cut_short_is_not_taken_for_the_dump(dumps, tmp_path, capsys):
+    whole = dumps.files["/frwiki-latest-page.sql.gz"]
+    dumps.drop_after = 1000
+    got = wiki_pack.fetch_dump("fr", "page", tmp_path)
+    assert got.read_bytes() == whole
+    assert capsys.readouterr().out == ""             # stdout is the tool's JSON
+
+
+def test_a_dump_is_not_spliced_onto_an_older_one(dumps, tmp_path):
+    """-latest- names another file each month: what an interrupted run left
+    of the last one is not the start of this one."""
+    _part(tmp_path, b"x" * 5000)
+    assert wiki_pack.fetch_dump("fr", "page", tmp_path).read_bytes() == dumps.files["/frwiki-latest-page.sql.gz"]
+
+
+def test_a_part_as_long_as_the_dump_does_not_stop_every_later_run(dumps, tmp_path):
+    whole = dumps.files["/frwiki-latest-page.sql.gz"]
+    _part(tmp_path, b"x" * len(whole))
+    assert wiki_pack.fetch_dump("fr", "page", tmp_path).read_bytes() == whole

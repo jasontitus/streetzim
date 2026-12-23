@@ -81,6 +81,17 @@ def _watch_parent(parent: int) -> None:
         os._exit(0)
 
 
+def portable(e: BaseException, tb: str) -> BaseException:
+    """`e` if it reaches the parent process whole, else a RuntimeError with
+    its traceback `tb`. Pickling alone passes an exception whose __init__
+    cannot be called with its args again."""
+    try:
+        pickle.loads(pickle.dumps(e))
+    except Exception:  # noqa: BLE001 -- an exception that does not travel
+        return RuntimeError(tb)
+    return e
+
+
 def _child_main(conn: Any, parent: int, tempdir: str | None, cpus_requested: int | None,
                 fn: Callable[..., Any], args: tuple[Any, ...],
                 kwargs: dict[str, Any]) -> None:
@@ -116,13 +127,7 @@ def _child_main(conn: Any, parent: int, tempdir: str | None, cpus_requested: int
         if isinstance(e, SystemExit):
             # Not the caller's exit: a step that called sys.exit failed.
             e = RuntimeError(f"{getattr(fn, '__qualname__', fn)} called sys.exit({e.code!r})")
-        try:
-            # Must come back whole: pickling alone passes an exception
-            # whose __init__ cannot be called with its args again.
-            pickle.loads(pickle.dumps(e))
-            conn.send((False, e, tb))
-        except Exception:  # noqa: BLE001 -- an exception that does not travel
-            conn.send((False, RuntimeError(tb), tb))
+        conn.send((False, portable(e, tb), tb))
         return
     conn.send((True, result, None))
 

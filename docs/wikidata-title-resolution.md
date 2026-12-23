@@ -264,6 +264,13 @@ that path, and its narration cleaner (`ArticleSections.stripHTML`) de-
 noises it for Kokoro TTS (see mcpzim BundledArticleTests /
 ArticleSpeechCleanupTests).
 
+The set is every title of the cross-ref index: the tagged objects with a
+name, points, lines and areas (a palace or a harbour mapped as a
+relation too), and the administrative areas that have a search record.
+Other border relations (constituencies, dioceses) are left out. A few
+titles have no record at their object's point; their articles are
+bundled all the same, found by title or by the reader's own search.
+
 Each article is trimmed at build time to a compact reader page
 (`cloud/wiki_articles.py:clean_article_html`): scripts/styles/tables/
 infoboxes/figures/nav/reference-lists/edit-links and the IPA/coordinate

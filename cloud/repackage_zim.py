@@ -28,7 +28,9 @@ Usage:
 import argparse
 import json
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).parent.parent.resolve()
@@ -383,6 +385,18 @@ def _ocr_names(src, limit: int | None = None):
                     return
 
 
+def _index_language(src, language: str) -> str:
+    """The language the full-text index stems in: the map's (map-config
+    "language", what the builder uses), else the first of the ZIM's Language
+    metadata (ISO 639-3; libzim takes both), else English."""
+    try:
+        cfg = json.loads(bytes(src.get_entry_by_path("map-config.json").get_item().content))
+        lang = cfg.get("language") if isinstance(cfg, dict) else None
+    except (KeyError, RuntimeError, ValueError):
+        lang = None
+    return (lang if isinstance(lang, str) else "") or language.split(",")[0].strip() or "en"
+
+
 def _ocr_plan(src, scripts: list[str] | None = None):
     """The sign reader's models for the map in ``src``: those for
     ``scripts`` (--ocr-scripts), else for the scripts of its names, as
@@ -403,7 +417,52 @@ def _ocr_plan(src, scripts: list[str] | None = None):
     return plan
 
 
-def repackage(src_path: str, dst_path: str,
+# What an unfinished output is called: DST plus this. It is beside DST, so
+# publishing it is a rename, and always the same name, so a rerun replaces
+# what a killed run left. (While it writes, libzim adds ".tmp" to that.)
+STAGE_SUFFIX = ".repackaging"
+
+
+def repackage(src_path: str, dst_path: str, *,
+              spatial_chunk_scale: int = 0, **options) -> int:
+    """Rewrite ``src_path`` as ``dst_path`` (``options``: _repackage's).
+
+    ``dst_path`` appears, or is replaced, only once the new ZIM is complete.
+    libzim finalizes the archive even when the body raises, so writing to
+    ``dst_path`` itself left a truncated ZIM with a valid checksum there, in
+    place of an earlier good one. The two may be the same file. The disk
+    needed is what it was: libzim always wrote a second file beside DST.
+    If only that last rename fails, the finished ZIM stays, and is named.
+    """
+    if os.path.isdir(dst_path):
+        raise SystemExit(f"error: {dst_path} is a folder; name the ZIM file to write")
+    staged = os.fspath(dst_path) + STAGE_SUFFIX
+    finished = False
+    # Continent-scale graphs (US: 8.6 GB) are converted from disk
+    # (_repackage's needs_disk_spill), in the temp folder.
+    spill_dir = (Path(tempfile.mkdtemp(prefix="repackage_spill_"))
+                 if spatial_chunk_scale > 0 else None)
+    try:
+        rc = _repackage(src_path, staged, spatial_chunk_scale=spatial_chunk_scale,
+                        spill_dir=spill_dir, **options)
+        finished = True
+        try:
+            os.replace(staged, dst_path)
+        except OSError as e:
+            raise SystemExit(f"error: cannot put the finished ZIM at {dst_path} ({e.strerror}); "
+                             f"it is at {staged}: move it (a rerun writes it again)") from e
+        print(f"  output: {dst_path} ({os.path.getsize(dst_path) / (1024 * 1024):.1f} MB)")
+        return rc
+    finally:
+        # libzim has consumed the spilled cells by now, or never will.
+        if spill_dir is not None:
+            shutil.rmtree(spill_dir, ignore_errors=True)
+            print(f"  cleaned spill dir: {spill_dir}")
+        for leftover in (staged + ".tmp",) if finished else (staged, staged + ".tmp"):
+            Path(leftover).unlink(missing_ok=True)
+
+
+def _repackage(src_path: str, dst_path: str,
               swap_viewer: bool = True,
               uncompress_graph: bool = True,
               chunk_graph_mb: int = 0,
@@ -418,17 +477,20 @@ def repackage(src_path: str, dst_path: str,
               map_center: tuple[float, float] | None = None,
               map_zoom: int | None = None,
               add_ocr: bool = False,
-              ocr_scripts: list[str] | None = None) -> int:
+              ocr_scripts: list[str] | None = None,
+              spill_dir: Path | None = None) -> int:
+    """repackage's body: writes ``dst_path`` (its staged file). ``spill_dir``
+    is an empty folder for the graph, given with ``spatial_chunk_scale``."""
     from libzim.reader import Archive
     from libzim.writer import (
-        Creator, Item, StringProvider, FileProvider, Hint,
+        Creator, Item, StringProvider, FileProvider, Hint, IndexData,
         ContentProvider, Blob,
     )
 
     src = Archive(src_path)
     print(f"  Source:   {src_path} ({os.path.getsize(src_path)/1024/1024:.1f} MB)")
     print(f"  Entries:  {src.entry_count}")
-    print(f"  Target:   {dst_path}")
+    print(f"  Target:   {dst_path.removesuffix(STAGE_SUFFIX)}")
     if split_find_chips:
         # Decide before the (hours-long) passthrough copy, which skips the
         # source's chip files and manifest: with nothing to rebuild them
@@ -501,10 +563,17 @@ def repackage(src_path: str, dst_path: str,
         # writes as front articles so they are in the title index.
         return path in front_paths or (path.startswith("search/") and path.endswith(".html"))
 
+    def _index_as_builder(item, path: str) -> None:
+        # The app's two pages stay out of Kiwix's full-text results, as in a
+        # build (zim_writer's MapItem): an empty IndexData excludes them.
+        if path in ("index.html", "places.html"):
+            item.get_indexdata = IndexData
+
     class PassthroughItem(Item):
         """An item copied from the source ZIM, preserving its bytes."""
         def __init__(self, path, title, mimetype, data, compress=True):
             super().__init__()
+            _index_as_builder(self, path)
             self._path = path
             self._title = title
             self._mimetype = mimetype
@@ -578,6 +647,7 @@ def repackage(src_path: str, dst_path: str,
         def __init__(self, src_arc, path, title, mimetype, size,
                      compress=True):
             super().__init__()
+            _index_as_builder(self, path)
             self._src = src_arc
             self._path = path
             self._title = title
@@ -616,7 +686,13 @@ def repackage(src_path: str, dst_path: str,
         except UnicodeDecodeError: return default
 
     creator = Creator(dst_path)
-    creator.config_indexing(True, "en")
+    # Kiwix's full-text search as the source has it: its language's stemming,
+    # and none where it has none (--xapian none). A ZIM whose Tags promise an
+    # index it lost (an older rewrite dropped it) gets it back. The title
+    # index does not depend on this.
+    creator.config_indexing(
+        src.has_fulltext_index or "_ftindex:yes" in meta_str("Tags"),
+        _index_language(src, meta_str("Language")))
     # Match source cluster size (2 MiB). Individual items with
     # COMPRESS=0 get their own uncompressed cluster regardless.
     creator.config_clustersize(2 * 1024 * 1024)
@@ -669,15 +745,13 @@ def repackage(src_path: str, dst_path: str,
     # as Python bytes through the libzim producer queue + spatial chunker.
     # Spill the captured graph to a tempfile and stream cells through
     # libzim FileProvider; only the spatial path needs this today (other
-    # emit paths see <2 GB graphs in practice). spill_dir auto-cleans at
-    # the bottom of the function once libzim has consumed the cells.
+    # emit paths see <2 GB graphs in practice). repackage() makes and
+    # removes spill_dir.
     needs_disk_spill = upgrade_graph and spatial_chunk_scale > 0
-    spill_dir: Path | None = None
     graph_spill_path: Path | None = None
     graph_chunk_spill_paths: dict[str, Path] | None = None
     if needs_disk_spill:
-        import tempfile as _tempfile
-        spill_dir = Path(_tempfile.mkdtemp(prefix="repackage_spill_"))
+        assert spill_dir is not None
         graph_spill_path = spill_dir / "graph.bin"
         graph_chunk_spill_paths = {}
         print(f"  spatial-chunk spill dir: {spill_dir}")
@@ -1137,28 +1211,27 @@ def repackage(src_path: str, dst_path: str,
             )
 
         _tick("graph_rewrite")
-        # Preserve ZIM-level metadata. Illustration is binary (PNG),
-        # everything else text; treat both correctly.
-        for k in ("Title", "Description", "Language", "Creator",
-                  "Publisher", "Date", "Tags", "Name", "Flavour",
-                  "Scraper", "License"):
-            v = meta_str(k)
+        # Preserve ZIM-level metadata, as bytes with their type: the
+        # illustrations are PNG (any size and scale), and a key may hold other
+        # binary. Every key the source has: a fixed list dropped
+        # LongDescription, which carries the non-commercial notice of some
+        # satellite sources. Counter is libzim's.
+        for k in sorted({"Date", *src.metadata_keys} - {"Counter"}):
+            v = meta_bytes(k)
+            mime = "text/plain;charset=UTF-8"
+            if k.startswith("Illustration_"):
+                mime = "image/png"        # whatever an older rewrite stamped
+            elif v:
+                mime = src.get_metadata_item(k).mimetype
             if k == "Date":
                 # The re-rolled file is dated in its name; copying the
                 # source's Date made a May reroll report April in the
                 # Kiwix library.
                 import time as _time
-                v = _time.strftime("%Y-%m-%d")
+                v = _time.strftime("%Y-%m-%d").encode()
             if v:
-                try: c.add_metadata(k, v)
+                try: c.add_metadata(k, v, mime)
                 except Exception as e: print(f"  warning: metadata {k}: {e}")
-        # Illustration_48x48@1 is the 48x48 PNG icon Kiwix shows in
-        # its library. add_illustration() stores it with the image/png
-        # mimetype; add_metadata() stamped it text/plain.
-        illus = meta_bytes("Illustration_48x48@1")
-        if illus:
-            try: c.add_illustration(48, illus)
-            except Exception as e: print(f"  warning: illustration: {e}")
 
         _tick("metadata")
         # Chip-split retrofit: if requested, read the source's
@@ -1300,6 +1373,7 @@ def repackage(src_path: str, dst_path: str,
             class NewViewerItem(Item):
                 def __init__(self, path, data, title, mime, is_front):
                     super().__init__()
+                    _index_as_builder(self, path)
                     self._p = path; self._d = data; self._t = title
                     self._m = mime; self._front = is_front
                 def get_path(self): return self._p
@@ -1326,7 +1400,6 @@ def repackage(src_path: str, dst_path: str,
             added_missing += 1
             print(f"  added missing {rtl_path} ({len(rtl_plugin)} B)")
 
-    size_mb = os.path.getsize(dst_path) / (1024 * 1024)
     _tick("finalize")
     extra = f"; {refreshed_terrain} terrain tiles refreshed" if refreshed_terrain else ""
     if rewritten_search:
@@ -1349,19 +1422,6 @@ def repackage(src_path: str, dst_path: str,
         pct = (100.0 * secs / total) if total > 0 else 0.0
         print(f"    {sect:<14} {secs:>7.1f} s  ({pct:>5.1f}%)")
     print(f"    {'total':<14} {total:>7.1f} s  (100.0%)")
-    print(f"  output: {dst_path} ({size_mb:.1f} MB)")
-
-    # Cleanup the spatial-chunk spill dir now that libzim has consumed
-    # everything (`with creator as c:` exited above, all FileProvider
-    # reads are done).
-    if spill_dir is not None:
-        import shutil as _shutil
-        try:
-            _shutil.rmtree(spill_dir, ignore_errors=True)
-            print(f"  cleaned spill dir: {spill_dir}")
-        except OSError:
-            pass
-
     return 0
 
 
@@ -1445,7 +1505,8 @@ def main() -> int:
     p.add_argument("--map-center", metavar="LON,LAT", default=None,
                    help="Override map-config.json 'center'. Fixes regions "
                         "whose bbox centroid lands on empty water "
-                        "(e.g. Hawaii). Format: '-157.5,21.0'.")
+                        "(e.g. Hawaii). Format: --map-center=-157.5,21.0 "
+                        "(with the =, or a negative LON reads as an option).")
     p.add_argument("--add-ocr", action="store_true",
                    help="Add the sign reader (search with a photo, docs/ocr.md) with the "
                         "models for the scripts of the map's names, as a build with --ocr")

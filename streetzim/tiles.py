@@ -7,6 +7,7 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import threading
 
 from streetzim import area
 # The builder's flushing, phase-timing print (see streetzim/common.py).
@@ -60,6 +61,14 @@ def required_shapefiles():
                        if "source" in layer})
 
 
+def missing_shapefiles(folder: "str | os.PathLike[str]" = "."):
+    """The files of required_shapefiles() that `folder` lacks. A .shp is of no
+    use without its .shx (the index) and .dbf (the attributes)."""
+    return [p for shp in required_shapefiles()
+            for p in (shp, *(os.path.splitext(shp)[0] + ext for ext in (".shx", ".dbf")))
+            if not os.path.exists(os.path.join(folder, p))]
+
+
 def generate_tiles(pbf_path, mbtiles_path, bbox=None, fast=False, store=None):
     """Generate vector tiles from OSM PBF using tilemaker."""
     print("  Generating vector tiles with tilemaker...")
@@ -67,10 +76,9 @@ def generate_tiles(pbf_path, mbtiles_path, bbox=None, fast=False, store=None):
     # directory and only prints "Unable to open" when one is missing, so a
     # build run from the wrong directory silently loses the ocean (and with
     # it, often the z0 tile). Fetch them with scripts/fetch-shapefiles.sh.
-    shp = required_shapefiles()
-    missing = [p for p in shp if not os.path.exists(p)]
+    missing = missing_shapefiles()
     if missing:
-        print(f"    WARNING: {len(missing)} shapefile(s) not found under "
+        print(f"    WARNING: {len(missing)} shapefile part(s) not found under "
               f"{os.getcwd()}: {', '.join(missing)}. Oceans / Natural Earth "
               "layers will be missing. Run scripts/fetch-shapefiles.sh from "
               "the directory you build in.")
@@ -547,25 +555,55 @@ def generate_sdf_font_glyphs(lock=None, scripts=None):
 FALLBACK_LICENCE_DIR = "NotoSans"
 
 
+FONT_HOST_DOWN = 32  # this many ranges failed in a row, each after its retries
+
+
 def _fetch_font_ranges(tasks, *, fb_stacks=()):
     """Download (or read from the cache) and verify each range: (primary
-    ranges, fallback ranges), both keyed by (stack, range)."""
+    ranges, fallback ranges), both keyed by (stack, range).
+
+    Once FONT_HOST_DOWN ranges in a row have failed the font host is taken
+    to be down: the build stops there, or with STREETZIM_ALLOW_FONT_ERRORS=1
+    asks once for each of the rest, instead of backing off 768 times over
+    (12 minutes or more, to end the same way), until one comes."""
     fonts = {}
     fb_fonts = {}
+    waived = os.environ.get("STREETZIM_ALLOW_FONT_ERRORS") == "1"
+    lock = threading.Lock()
+    in_a_row = 0
+    down = threading.Event()
+
+    def count(ok):
+        nonlocal in_a_row
+        with lock:                       # `down` too: it follows the count
+            in_a_row = 0 if ok else in_a_row + 1
+            if in_a_row >= FONT_HOST_DOWN:
+                down.set()
+            elif ok and waived:
+                # Back: the rest get all their tries. Without the waiver the
+                # build ends whatever comes: ranges were passed over.
+                down.clear()
 
     def fetch_one(fr):
         if fr.sha256 is None:
             return (fr, None, "absent")
+        if down.is_set() and not waived:
+            return (fr, None, "not tried")
         try:
-            return (fr, viewer_assets.fetch_verified(fr.url, fr.sha256), None)
+            once = {"attempts": 1} if down.is_set() else {}
+            data = viewer_assets.fetch_verified(fr.url, fr.sha256, **once)
+            count(True)
+            return (fr, data, None)
         except viewer_assets.IntegrityError as e:
             return (fr, None, e)
         except viewer_assets.DownloadError as e:
+            count(False)
             return (fr, None, str(e))
 
     from concurrent.futures import ThreadPoolExecutor, as_completed
     skipped = 0
     failed = 0
+    example = ""
     mismatched = []
     with ThreadPoolExecutor(max_workers=16) as pool:
         futures = [pool.submit(fetch_one, t) for t in tasks]
@@ -581,6 +619,8 @@ def _fetch_font_ranges(tasks, *, fb_stacks=()):
                 mismatched.append(str(err))
             else:
                 failed += 1
+                if err != "not tried":
+                    example = example or str(err)
             if done % 100 == 0:
                 print(f"\r    Got {len(fonts)} ranges ({done}/{len(tasks)} checked, {skipped} empty, {failed} errors)...", end="", flush=True)
 
@@ -589,11 +629,14 @@ def _fetch_font_ranges(tasks, *, fb_stacks=()):
         # Never waived: content that is not what was reviewed and pinned.
         raise SystemExit(f"{len(mismatched)} font glyph range(s) do not match their pinned "
                          f"sha256, e.g. {sorted(mismatched)[0]}")
-    if failed and os.environ.get("STREETZIM_ALLOW_FONT_ERRORS") != "1":
+    if down.is_set():
+        print(f"    The font host seems to be down: {FONT_HOST_DOWN} ranges in a row failed, "
+              f"e.g. {example}")
+    if failed and not waived:
         # Fail rather than ship a map whose labels in some scripts never render.
         # STREETZIM_ALLOW_FONT_ERRORS=1 ships anyway (e.g. during a CDN outage).
-        raise SystemExit(f"{failed} font glyph range(s) failed to download after retries; "
-                         f"not building a ZIM with missing glyphs")
+        raise SystemExit(f"{failed} font glyph range(s) failed to download, "
+                         f"e.g. {example}; not building a ZIM with missing glyphs")
     return fonts, fb_fonts
 
 

@@ -68,7 +68,7 @@ def entry_verdict_ok(base_path: str, lang: str, recipe: dict) -> tuple[bool, str
 def zimcheck_version(zc: str) -> str:
     """First line of `zimcheck --version`: 'zim-tools 3.8.0' for the official one."""
     try:
-        r = subprocess.run([zc, "--version"], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([zc, "--version"], capture_output=True, encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"not runnable: {e}"
     return ((r.stdout + r.stderr).strip().splitlines() or [""])[0].strip()

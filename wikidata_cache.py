@@ -26,6 +26,7 @@ to allow incremental updates and efficient loading.
 import argparse
 import json
 import os
+import random
 import re
 import sqlite3
 import sys
@@ -407,6 +408,127 @@ def _run_sparql(query, retries=3, pacer=None):
     return (data or {}).get("results", {}).get("bindings", [])
 
 
+def _si_value(prop, var):
+    """SPARQL for a quantity in its SI unit (m, m²) as ``?<var>``. wdt: gives
+    the bare number, whatever its unit: a park of 340 hectares was shown as
+    340 km², a peak of 14,505 feet as 14,505 m. psn: is the value Wikidata
+    converts itself; one it cannot convert has none, and the fact is left
+    out. BestRank: only the statements wdt: would give."""
+    return (f"?item p:{prop} ?{var}St . ?{var}St a wikibase:BestRank ; "
+            f"psn:{prop}/wikibase:quantityAmount ?{var} .")
+
+
+# An entry's area and elevation, if it has them, were read with _si_value. Without it (an entry
+# cached before) they are numbers in a unit nobody recorded: refetch_units.
+SI_UNITS = "si_units"
+_QUANTITIES = ("area_km2", "elevation_m")
+
+
+def _read_quantities(row, entry):
+    """The first area and elevation of a result's rows, into `entry`."""
+    for var, key, convert in (("area", "area_km2", lambda v: round(v / 1e6, 2)),      # from m²
+                              ("elev", "elevation_m", round)):
+        value = _val(row, var)
+        if value and key not in entry:
+            try:
+                entry[key] = convert(float(value))
+                entry[SI_UNITS] = True
+            except (ValueError, TypeError, OverflowError):
+                pass
+
+
+def units_unknown(entry):
+    """True when `entry` has an area or elevation cached before SI_UNITS."""
+    return not entry.get(SI_UNITS) and any(key in entry for key in _QUANTITIES)
+
+
+# Read by refetch_units into a cache that cannot be written: cache folder ->
+# Q-ID -> area and elevation, for this build's load_cache_for_zim.
+_unsaved_units: dict[str, dict[str, dict]] = {}
+
+
+def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
+    """Read the area and elevation of `entries` again, in SI units.
+
+    Changes nothing else, in them or in the cache, where another build may
+    have added to them since. Saves every `save_every` seconds (Q-IDs are
+    spread over all buckets: a save rewrites most of the cache) and where it
+    stops, so an interrupted run goes on with the rest: what was answered is
+    marked SI_UNITS, with a value or without; what was not keeps its old
+    number in the cache (load_cache_for_zim leaves it out) and is asked again
+    by the next build. Returns the number still to ask.
+    """
+    qids = [qid for qid in _validated_qids(entries) if units_unknown(entries[qid])]
+    if not qids:
+        return 0
+    print(f"  Fetching the area and elevation of {len(qids)} cached Q-IDs again "
+          "(cached without their unit)...")
+    unsaved = {}
+
+    def save():
+        nonlocal unsaved, last_save
+        if unsaved:
+            try:
+                save_cache(cache_dir, unsaved, only=(*_QUANTITIES, SI_UNITS))
+            except OSError as e:
+                kept = _unsaved_units.setdefault(str(cache_dir), {})
+                if not kept:
+                    print(f"    Warning: cannot save them in {cache_dir} ({e}): "
+                          "they serve this build only")
+                kept.update(unsaved)
+        unsaved = {}
+        last_save = time.monotonic()
+
+    pacer = Pacer(1.0)
+    last_save = time.monotonic()
+    batches = [qids[i:i + batch_size] for i in range(0, len(qids), batch_size)]
+    # From a different one each time: two that always fail would else keep
+    # every build from the rest.
+    first = random.randrange(len(batches))
+    answered = failed = 0             # batches; failed: in a row
+    for batch in batches[first:] + batches[:first]:
+        try:
+            rows = _run_sparql(f"""
+        SELECT ?item ?area ?elev WHERE {{
+          VALUES ?item {{ {" ".join(f"wd:{qid}" for qid in batch)} }}
+          OPTIONAL {{ {_si_value("P2046", "area")} }}
+          OPTIONAL {{ {_si_value("P2044", "elev")} }}
+        }}
+        """, pacer=pacer)
+            if not rows:
+                raise ValueError("an answer without rows (every item asked for has one)")
+        except Exception as e:
+            print(f"    Warning: SPARQL failed for {len(batch)} Q-IDs from {batch[0]}: {e}")
+            failed += 1
+            # Each was tried three times. An offline build (no HTTP status,
+            # and never an answer) with everything cached must not wait long.
+            offline = not answered and isinstance(e, TransientError) and e.status is None
+            if failed == 2 or offline or getattr(e, "stop", False):
+                print("    Warning: not fetching the rest (the endpoint does not answer)")
+                break
+            continue
+        answered += 1
+        failed = 0
+        fresh = {}
+        for row in rows:
+            _read_quantities(row, fresh.setdefault(row["item"]["value"].rsplit("/", 1)[-1], {}))
+        for qid in batch:
+            entry = entries[qid]
+            for key in _QUANTITIES:
+                entry.pop(key, None)
+            entry.update(fresh.get(qid, {}))
+            entry[SI_UNITS] = True
+            unsaved[qid] = entry
+        if time.monotonic() - last_save >= save_every:
+            save()
+    save()
+    left = sum(units_unknown(entries[qid]) for qid in qids)
+    if left:
+        print(f"    {left} not answered: their area and elevation are left out of the map, "
+              "and asked for again by the next build")
+    return left
+
+
 def fetch_wikidata_batch(qids, batch_size=40, cache_dir=None, save_interval=10000,
                          lang="en"):
     """Fetch Wikidata properties for a list of Q-IDs using SPARQL.
@@ -418,7 +540,7 @@ def fetch_wikidata_batch(qids, batch_size=40, cache_dir=None, save_interval=1000
     results = {}
     qid_list = _validated_qids(qids)
     total = len(qid_list)
-    last_save = 0
+    last_save = saved = 0             # Q-IDs asked for, entries on disk
     from streetzim.languages import wiki_code
     wiki_host = wiki_code(lang)
     # Labels and descriptions in the build's language first.
@@ -443,8 +565,8 @@ def fetch_wikidata_batch(qids, batch_size=40, cache_dir=None, save_interval=1000
           VALUES ?item {{ {values} }}
 
           OPTIONAL {{ ?item wdt:P1082 ?pop . }}
-          OPTIONAL {{ ?item wdt:P2046 ?area . }}
-          OPTIONAL {{ ?item wdt:P2044 ?elev . }}
+          OPTIONAL {{ {_si_value("P2046", "area")} }}
+          OPTIONAL {{ {_si_value("P2044", "elev")} }}
           OPTIONAL {{ ?item wdt:P17 ?country . }}
           OPTIONAL {{ ?item wdt:P36 ?capital . }}
           OPTIONAL {{ ?item wdt:P421 ?timezone . }}
@@ -491,19 +613,7 @@ def fetch_wikidata_batch(qids, batch_size=40, cache_dir=None, save_interval=1000
                 except (ValueError, TypeError):
                     pass
 
-            area = _val(row, "area")
-            if area and "area_km2" not in entry:
-                try:
-                    entry["area_km2"] = round(float(area), 2)
-                except (ValueError, TypeError):
-                    pass
-
-            elev = _val(row, "elev")
-            if elev and "elevation_m" not in entry:
-                try:
-                    entry["elevation_m"] = round(float(elev))
-                except (ValueError, TypeError):
-                    pass
+            _read_quantities(row, entry)
 
             country = _val(row, "countryLabel")
             if country and "country" not in entry:
@@ -542,8 +652,10 @@ def fetch_wikidata_batch(qids, batch_size=40, cache_dir=None, save_interval=1000
 
         # Incremental save to avoid losing hours of progress on crash/kill
         if cache_dir and done - last_save >= save_interval:
-            save_cache(cache_dir, results)
-            last_save = done
+            # Only what is new since the last save: it merges into the buckets.
+            entries = list(results.items())
+            save_cache(cache_dir, dict(entries[saved:]))
+            last_save, saved = done, len(entries)
 
     print(f"\r    Fetched properties for {len(results)}/{total} Q-IDs in {time.time() - start_time:.0f}s")
     return results
@@ -730,13 +842,15 @@ def load_cache(cache_dir, *, qids=None):
     return entries
 
 
-def save_cache(cache_dir, entries, qid_features=None):
+def save_cache(cache_dir, entries, qid_features=None, *, only=()):
     """Save cache entries to directory, bucketed by Q-ID prefix.
 
     Each bucket file contains entries for Q-IDs sharing the same numeric prefix
     (first 2 digits after 'Q'), keeping individual files small and updates incremental.
     Regional updates merge under the cache write lock and publish atomically:
     an unreadable shared bucket must never be replaced by a partial selection.
+    With `only`, an entry already there gets just those fields of the new one
+    (removed when it has none).
     """
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -744,7 +858,8 @@ def save_cache(cache_dir, entries, qid_features=None):
     _prepare_cache_lock(cache_dir)
     with file_lock(cache_dir / "manifest.json"):
         _remove_dead_stages(cache_dir)
-        _save_cache_locked(cache_dir, entries, qid_features)
+        _save_cache_locked(cache_dir, entries, qid_features, only)
+
 
 
 # _write_cache_json's and _prepare_cache_lock's staging names.
@@ -894,7 +1009,24 @@ def _discard_cache_stage_directory(directory):
         pass  # As with stage-file cleanup, preserve the primary error.
 
 
-def _save_cache_locked(cache_dir, entries, qid_features):
+def _merged(old, new, only):
+    """`new` over the entry `old` of the cache, which another build may have
+    written since this one read it."""
+    if only:
+        return {**{k: v for k, v in old.items() if k not in only},
+                **{k: new[k] for k in only if k in new}}
+    if old.get("label") and not new.get("label"):
+        return old
+    keep = ()
+    if old.get(SI_UNITS) and units_unknown(new):        # a copy from before refetch_units
+        keep += (*_QUANTITIES, SI_UNITS)
+    if extract_pending(new):                            # unanswered here, perhaps not there
+        keep += ("extract", NO_EXTRACT)
+    return {**{k: v for k, v in new.items() if k not in keep},
+            **{k: old[k] for k in keep if k in old}}
+
+
+def _save_cache_locked(cache_dir, entries, qid_features, only=()):
 
     # Bucket by prefix (Q1 -> bucket "1", Q12345 -> bucket "12", etc.)
     buckets = defaultdict(dict)
@@ -937,9 +1069,7 @@ def _save_cache_locked(cache_dir, entries, qid_features):
             # before publication; unrelated regions are only in this bucket.
             for qid, new_data in bucket_entries.items():
                 old_data = existing.get(qid)
-                if old_data and old_data.get("label") and not new_data.get("label"):
-                    continue
-                existing[qid] = new_data
+                existing[qid] = _merged(old_data, new_data, only) if old_data else new_data
             bucket_entries = existing
         _write_cache_json(bucket_path, bucket_entries)
         bucket_counts[bucket_path.name] = len(bucket_entries)
@@ -1049,6 +1179,7 @@ def build_cache(pbf_path=None, mbtiles_path=None, cache_dir=None, skip_extracts=
     retry = {} if skip_extracts else {
         qid: e for qid, e in existing.items()
         if qid in qid_features and extract_pending(e)}
+    refetch_units(existing, cache_dir=cache_dir)      # saves what it gets
 
     if not new_qids and not retry:
         print(f"  All {len(qid_features)} Q-IDs already cached")
@@ -1066,9 +1197,9 @@ def build_cache(pbf_path=None, mbtiles_path=None, cache_dir=None, skip_extracts=
     if not skip_extracts:
         fetch_wikipedia_extracts({**retry, **new_entries}, lang=lang)
 
-    # Step 5: Merge and save
-    all_entries = {**existing, **new_entries}
-    save_cache(cache_dir, all_entries, qid_features)
+    # Step 5: Save what this build fetched. Not the entries it only read:
+    # another build may have added to them since.
+    save_cache(cache_dir, {**retry, **new_entries}, qid_features)
 
     return result
 
@@ -1078,14 +1209,22 @@ def load_cache_for_zim(cache_dir, *, qids=None):
 
     Returns a compact Q-ID -> fields dict suitable for bundling. Pass the
     extract's Q-IDs to avoid loading every region in a shared cache.
+
+    An area or elevation in an unknown unit (units_unknown: Wikidata has not
+    answered since) is left out: most are right, but nothing tells the reader
+    of the map which peak is given in feet and which building in m² as km².
     """
     entries = load_cache(cache_dir, qids=qids)
     if not entries:
         return None
+    for qid, values in _unsaved_units.get(str(cache_dir), {}).items():
+        if qid in entries:
+            entries[qid] = _merged(entries[qid], values, (*_QUANTITIES, SI_UNITS))
 
     # Build compact format: only include non-empty fields
     compact = {}
     for qid, data in entries.items():
+        known = not units_unknown(data)
         c = {}
         if data.get("label"):
             c["l"] = data["label"]
@@ -1093,9 +1232,9 @@ def load_cache_for_zim(cache_dir, *, qids=None):
             c["d"] = data["description"]
         if data.get("population"):
             c["p"] = data["population"]
-        if data.get("area_km2"):
+        if known and data.get("area_km2"):
             c["a"] = data["area_km2"]
-        if data.get("elevation_m"):
+        if known and data.get("elevation_m"):
             c["e"] = data["elevation_m"]
         if data.get("country"):
             c["c"] = data["country"]

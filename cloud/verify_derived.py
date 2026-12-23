@@ -113,13 +113,13 @@ def main() -> int:
     zimcheck = os.environ.get("ZIMCHECK_BIN") or next(
         (p for p in (str(Path(__file__).resolve().parent.parent.parent / "zimru/target/release/zimcheck"),)
          if os.path.exists(p)), None) or shutil.which("zimcheck")
-    if zimcheck:
-        res = subprocess.run([zimcheck, "-A", a.dst], capture_output=True, text=True, timeout=3600)
+    if zimcheck:            # it prints links percent-decoded: not always UTF-8
+        res = subprocess.run([zimcheck, "-A", a.dst], capture_output=True, encoding="utf-8", errors="replace", timeout=3600)
         last = (res.stdout.strip().splitlines() or [""])[-1][:100]
         if res.returncode == 0:
             rep(f"zimcheck -A ({zimcheck})", True, last)
         else:
-            sres = subprocess.run([zimcheck, "-A", a.src], capture_output=True, text=True, timeout=3600)
+            sres = subprocess.run([zimcheck, "-A", a.src], capture_output=True, encoding="utf-8", errors="replace", timeout=3600)
             new = _zimcheck_findings(res.stdout) - _zimcheck_findings(sres.stdout)
             rep(f"zimcheck -A ({zimcheck}): nothing the source does not have", sres.returncode != 0 and not new,
                 f"source rc={sres.returncode}; new: {sorted(new)[:3]}" if new or sres.returncode == 0 else last)

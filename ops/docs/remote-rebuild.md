@@ -42,10 +42,12 @@ initial-view default in `map-config.json`.
 
 ### Fix (build flag)
 
-`create_osm_zim.py` now accepts `--map-center "LON,LAT"` and
+`create_osm_zim.py` now accepts `--map-center=LON,LAT` and
 `--map-zoom Z` overrides. For Hawaii, build with:
 
-    --map-center "-157.5,20.7" --map-zoom 7
+    --map-center=-157.5,20.7 --map-zoom 7
+
+(With the `=`: after a space, a negative longitude reads as an option.)
 
 That centers the initial view between Oahu and the Big Island, with
 all main islands visible at z7. NWHI atolls remain in the ZIM and pan

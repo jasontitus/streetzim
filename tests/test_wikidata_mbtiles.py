@@ -224,7 +224,7 @@ def test_the_build_hands_the_zim_writer_its_wikidata_cache(monkeypatch, given):
     assert seen["wikidata_cache"] is None
 
 
-def _edge_case(tmp_path, monkeypatch, places, cached, selection):
+def _edge_case(tmp_path, monkeypatch, places, cached, selection, facts=None):
     """_add_wikidata over one tile of `places` with the extract's
     `selection` loaded from a cache of `cached`; also the qids each extra
     cache read asked for, and the chunk files written."""
@@ -232,7 +232,7 @@ def _edge_case(tmp_path, monkeypatch, places, cached, selection):
     tiles = _mbtiles(tmp_path / "t.mbtiles", [(14, 0, 0, {"place": [
         _feature({"name": q, "class": "town", "wikidata": q}) for q in places]})])
     cache_dir = tmp_path / "cache"
-    wc.save_cache(cache_dir, {q: {"label": f"label {q}"} for q in cached})
+    wc.save_cache(cache_dir, {q: {"label": f"label {q}", **(facts or {})} for q in cached})
     selected = wc.load_cache_for_zim(cache_dir, qids=selection)
     reads, real = [], wc.load_cache_for_zim
 
@@ -270,3 +270,105 @@ def test_the_extra_read_asks_only_for_the_tiles_qids_in_cache_order(tmp_path, mo
     assert reads == [{"Q110", "Q115"}]               # never the whole cache
     order = list(wc.load_cache_for_zim(tmp_path / "cache", qids={"Q110", "Q115"}))
     assert list(json.loads(items["wikidata/11.json"])) == order
+
+
+def test_an_edge_entrys_area_without_its_unit_is_asked_for_again(tmp_path, monkeypatch):
+    """The Wikidata step asks for the extract's own only."""
+    asked = []
+    monkeypatch.setattr(wc, "_run_sparql", lambda query, **kw: asked.append(query) or [
+        {"item": {"value": "x/Q115"}, "area": {"value": "3400000"}}])
+    written, _, _ = _edge_case(tmp_path, monkeypatch, places=["Q110", "Q115"], cached=["Q115", "Q110"],
+                               selection={"Q110"}, facts={"area_km2": 340})
+    assert written["Q115"]["a"] == 3.4
+    assert len(asked) == 1 and "wd:Q115" in asked[0] and "wd:Q110" not in asked[0]
+
+
+def _scan(tiles, *, creator_items=None, entries=1, whole_cache=False):
+    from streetzim.zim_writer import _add_wikidata
+
+    class Creator:
+        def add_item(self, item):
+            (creator_items if creator_items is not None else []).append(item)
+
+    return _add_wikidata(Creator(), lambda *args: args, tiles=tiles, mbtiles_path=None,
+                         bbox=(-180, 85, -179, 85.1),
+                         wikidata_data={f"Q{110 + i}": {"label": "a road"} for i in range(entries)},
+                         max_zoom=14,
+                         wikidata_selection=None if whole_cache
+                         else {f"Q{110 + i}" for i in range(entries)})
+
+
+def _town_tile(tmp_path):
+    return _mbtiles(tmp_path / "t.mbtiles", [(14, 0, 0, {
+        "place": [_feature({"name": "Farm", "class": "hamlet"})]})])
+
+
+def test_an_area_without_a_tagged_place_builds_without_wikidata(tmp_path, capsys):
+    """One tagged road, no tagged place: the build ended in FATAL, although
+    the tiles were there and had been read."""
+    items = []
+    assert _scan(_town_tile(tmp_path), creator_items=items) == {} and items == []
+    assert "building without Wikidata" in capsys.readouterr().out
+
+
+def test_many_entries_and_none_in_the_tiles_is_fatal(tmp_path):
+    """Tiles of another profile, without the tag: exit 0, and no Wikidata."""
+    tiles = _town_tile(tmp_path)
+    with pytest.raises(SystemExit, match=r"none of 200 .* no tile has a wikidata tag"):
+        _scan(tiles, entries=200)
+    # The whole cache says nothing about a tile or two; about many, it does.
+    assert _scan(tiles, entries=200, whole_cache=True) == {}
+    many = {(14, x, 0): tiles[(14, 0, 0)] for x in range(30)}
+    with pytest.raises(SystemExit, match="FATAL"):
+        _scan(many, entries=200, whole_cache=True)
+
+
+def test_no_tile_to_scan_is_still_fatal(tmp_path):
+    tiles = _town_tile(tmp_path)
+    with pytest.raises(SystemExit, match="found no z14 tile to scan"):
+        _scan({(12, 0, 0): tiles[(14, 0, 0)]})
+    with pytest.raises(SystemExit, match="found no z14 tile to scan"):
+        _scan({(14, 0, 0): b"\x1f\x8bnot gzip"})        # nor one that cannot be read
+
+
+def test_the_zim_does_not_claim_wikidata_it_has_not(tmp_path):
+    pytest.importorskip("libzim")
+    from pathlib import Path
+    from libzim.reader import Archive
+    from streetzim.zim_writer import create_zim
+    root = Path(__file__).resolve().parent.parent
+    (tmp_path / "ml.js").write_text("//")
+    (tmp_path / "ml.css").write_text("/**/")
+    config = {"name": "Farm", "hasWikidata": True}
+    create_zim(
+        tmp_path / "farm.zim", tiles=_town_tile(tmp_path), tile_metadata={},
+        fonts={("OpenSansRegular", "0-255"): b"g"},
+        maplibre_js_path=str(tmp_path / "ml.js"), maplibre_css_path=str(tmp_path / "ml.css"),
+        viewer_html_path=str(root / "resources/viewer/index.html"),
+        map_config=config, name="OSM - Farm", bbox=(-180, 85, -179, 85.1),
+        search_features=[{"name": "Farm", "type": "place", "subtype": "hamlet",
+                          "lat": 85.05, "lon": -179.9}],
+        wikidata_data={"Q110": {"label": "a road"}}, wikidata_selection={"Q110"},
+        xapian_mode="none", max_zoom=14)
+    zim = Archive(str(tmp_path / "farm.zim"))
+    got = json.loads(bytes(zim.get_entry_by_path("map-config.json").get_item().content))
+    assert not got.get("hasWikidata")
+    assert not zim.has_entry_by_path("wikidata/manifest.json")
+    assert "Wikidata" not in bytes(zim.get_metadata("License")).decode()
+    assert config["hasWikidata"]                       # the caller's own is left alone
+
+
+def test_only_tiles_with_the_tag_are_decoded(tmp_path, monkeypatch):
+    """Decoding every tile of a country took an hour for a handful of tags."""
+    tiles = _mbtiles(tmp_path / "t.mbtiles", [
+        (14, 0, y, {"place": [_feature({"name": "x", **({"wikidata": "Q110"} if y == 3 else {})})]})
+        for y in range(8)], compressed=True)
+    real, decoded = mapbox_vector_tile.decode, []
+
+    def decode(data, *args, **kwargs):
+        decoded.append(data)
+        return real(data, *args, **kwargs)
+
+    monkeypatch.setattr(mapbox_vector_tile, "decode", decode)
+    assert set(_scan(tiles)) == {"Q110"}
+    assert len(decoded) == 1

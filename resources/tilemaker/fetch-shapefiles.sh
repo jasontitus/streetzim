@@ -33,31 +33,70 @@ fetch() {  # url out
   mv "$2.part" "$2"
 }
 
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+NE="cultural/ne_10m_urban_areas
+physical/ne_10m_antarctic_ice_shelves_polys
+physical/ne_10m_glaciated_areas"
 
-if [ ! -s coastline/water_polygons.shp ]; then
+complete() {  # path without .shp
+  [ -s "$1.shp" ] && [ -s "$1.shx" ] && [ -s "$1.dbf" ]
+}
+
+all_complete() {
+  complete coastline/water_polygons || return 1
+  for spec in $NE; do
+    complete "landcover/${spec#*/}/${spec#*/}" || return 1
+  done
+}
+
+# Move a layer's files into place, the .shp last: it is what a build looks
+# for, so it is only there once its index and attributes are.
+publish() {  # staged folder, layer, destination folder
+  mkdir -p "$3"
+  for f in "$1/$2".*; do
+    case "$f" in *.shp) ;; *) mv -f "$f" "$3/" ;; esac
+  done
+  mv -f "$1/$2.shp" "$3/"
+}
+
+if ! all_complete; then
+  # One fetch at a time: a second one waits here, then finds the files.
+  mkdir -p coastline
+  if command -v flock >/dev/null; then
+    exec 9>coastline/.fetch.lock
+    locked=1
+    if ! flock -n 9 2>/dev/null; then
+      echo "waiting for another fetch into $PWD"
+      # Some network file systems have no locks.
+      flock 9 || { locked=0; echo "cannot lock $PWD/coastline: going on without; run one fetch at a time"; }
+    fi
+    [ "$locked" = 0 ] || rm -rf coastline/.fetch.tmp.*     # left by one that was killed
+  fi
+  # Beside the destination, not in /tmp: often a small tmpfs, and a move
+  # within one file system cannot be seen half done.
+  tmp="$(mktemp -d "$PWD/coastline/.fetch.tmp.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+fi
+
+if ! complete coastline/water_polygons; then
   echo "coastline: $WATER_URL"
   fetch "$WATER_URL" "$tmp/water.zip"
   unzip -q "$tmp/water.zip" -d "$tmp/water"
-  mkdir -p coastline
-  mv "$tmp"/water/water-polygons-split-4326/water_polygons.* coastline/
+  rm -f "$tmp/water.zip"
+  publish "$tmp/water/water-polygons-split-4326" water_polygons coastline
 else
   echo "coastline: present"
 fi
 
-for spec in cultural/ne_10m_urban_areas \
-            physical/ne_10m_antarctic_ice_shelves_polys \
-            physical/ne_10m_glaciated_areas; do
+for spec in $NE; do
   name="${spec#*/}"
-  if [ -s "landcover/$name/$name.shp" ]; then
+  if complete "landcover/$name/$name"; then
     echo "landcover/$name: present"
     continue
   fi
   echo "landcover/$name: $NE_BASE/$spec.zip"
   fetch "$NE_BASE/$spec.zip" "$tmp/$name.zip"
-  mkdir -p "landcover/$name"
-  unzip -q -o "$tmp/$name.zip" -d "landcover/$name"
+  unzip -q "$tmp/$name.zip" -d "$tmp/$name"
+  publish "$tmp/$name" "$name" "landcover/$name"
 done
 
 ls -1 coastline/water_polygons.shp landcover/*/*.shp

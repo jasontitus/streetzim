@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import array
+import contextlib
 import datetime
 import gzip
 import html as _html
@@ -64,9 +65,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from cloud.wiki_articles import (
     BACK_BAR_SCRIPT,
@@ -77,6 +78,7 @@ from cloud.wiki_articles import (
     clean_article_html,
 )
 from streetzim.languages import pack_iso639_3, kiwix_zim_code, wiki_code, zim_matches
+from streetzim.workers import WorkerDied, WorkerPool
 
 PREFIX = "~w/{lang}/"
 TITLE_MAX_UTF16 = 30        # docs/language-matrix.md: Title <= 30 UTF-16 units
@@ -333,20 +335,15 @@ def _save_base(cached: Path, path: str | os.PathLike[str], base: Base) -> None:
 # ---- Q-ID -> title, from xx Wikipedia's dumps ------------------------------
 
 def _download(url: str, dest: Path, log: Callable[[str], None]) -> None:
-    """`url` to `dest` through dest.part (resumed when present)."""
+    """`url` to `dest`, as streetzim.download does it: a short body is not
+    taken for the file, and dest.part is resumed only while the dump behind
+    -latest- is still the one it was started from."""
     from cloud.wikimedia_http import user_agent
-    part = dest.with_name(dest.name + ".part")
-    have = part.stat().st_size if part.exists() else 0
-    headers = {"User-Agent": user_agent("wiki-pack")}
-    if have:
-        headers["Range"] = f"bytes={have}-"
+    from streetzim.download import fetch_resumable
     t0 = time.time()
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        mode = "ab" if have and resp.status == 206 else "wb"
-        with open(part, mode) as out:
-            shutil.copyfileobj(resp, out, 1 << 20)
-    os.replace(part, dest)
+    # Its progress lines are for people: stdout is this tool's JSON summary.
+    with contextlib.redirect_stdout(sys.stderr):
+        fetch_resumable(url, dest, user_agent=user_agent("wiki-pack"))
     log(f"  downloaded {dest.name}: {dest.stat().st_size / 1e6:.0f} MB "
         f"in {time.time() - t0:.0f}s")
 
@@ -1058,7 +1055,7 @@ class _Entry:
 
 @dataclass
 class _Job:
-    """What a worker needs; set before the pool forks."""
+    """What a worker needs: each gets a copy (build_pack trims `base`)."""
     source: str
     lang: str
     images: str
@@ -1144,6 +1141,25 @@ def unlink(page: str, hrefs: set[str]) -> str:
                              else m.group(0), page)
 
 
+_T = TypeVar("_T")
+
+
+def _numbered_page(item: tuple[int, Candidate]) -> tuple[int, tuple[str, _Page | None]]:
+    return item[0], _page(item[1])
+
+
+def _in_order(results: Iterable[tuple[int, _T]]) -> Iterator[_T]:
+    """The results numbered 0, 1, 2 ... in that order; those that come early
+    wait here."""
+    early: dict[int, _T] = {}
+    n = 0
+    for k, result in results:
+        early[k] = result
+        while n in early:
+            yield early.pop(n)
+            n += 1
+
+
 def build_pack(base_path: str | os.PathLike[str], *, lang: str, source: str | os.PathLike[str],
                region: str, output: str | os.PathLike[str], cache_dir: Path,
                images: str = "all", image_max_kb: int = 128, images_per_article: int = 12,
@@ -1157,8 +1173,6 @@ def build_pack(base_path: str | os.PathLike[str], *, lang: str, source: str | os
     first reads its directory in one go, SourceZim.warm); `workers`
     compression threads. `fetch`: the Wikidata API (api_fetcher()
     when None and not `offline`)."""
-    import multiprocessing
-
     from cloud.manifest_writer import ManifestCreator
     if images not in IMAGE_MODES:
         raise ValueError(f"images must be one of {IMAGE_MODES}")
@@ -1221,7 +1235,11 @@ def build_pack(base_path: str | os.PathLike[str], *, lang: str, source: str | os
     # Read, place and clean every candidate, `jobs` at a time. Links may
     # point at any candidate: those to one left out are unwrapped once all
     # are known, so pages wait in memory and pictures in a spool file.
-    job = _Job(str(source), lang, images, image_max_kb, images_per_article, base,
+    wanted = {q for c in cands for q in (c.qid, *c.others)}
+    job = _Job(str(source), lang, images, image_max_kb, images_per_article,
+               replace(base, illustration=None,
+                       places={q: v for q, v in base.places.items() if q in wanted},
+                       kinds={q: v for q, v in base.kinds.items() if q in wanted}),
                {c.source_path: c.title_us for c in cands})
     t_pages = time.time()
     pages: list[_Page] = []
@@ -1229,10 +1247,12 @@ def build_pack(base_path: str | os.PathLike[str], *, lang: str, source: str | os
     image_names: set[str] = set()
     left_out = {"disambiguation": 0, "unplaced": 0, "outside": 0}
     image_bytes = 0
-    pool = None
+    pool: WorkerPool | None = None
     if jobs > 1 and len(cands) > 1:
-        pool = multiprocessing.get_context("fork").Pool(jobs, _init_worker, (job,))
-        results: Iterable[tuple[str, _Page | None]] = pool.imap(_page, cands, chunksize=2)
+        # A worker that is killed (the out-of-memory killer) ends the build.
+        pool = WorkerPool(min(jobs, len(cands)), _init_worker, (job,))
+        results: Iterable[tuple[str, _Page | None]] = _in_order(
+            pool.imap_unordered(_numbered_page, enumerate(cands), chunksize=2))
     else:
         _init_worker(job)
         results = map(_page, cands)
@@ -1253,14 +1273,15 @@ def build_pack(base_path: str | os.PathLike[str], *, lang: str, source: str | os
                 if k % 500 == 0:
                     log(f"    ... {k}/{len(cands)} read, {len(pages)} pages, {len(spooled)} "
                         f"images ({image_bytes / 1e6:.0f} MB), {time.time() - t_pages:.0f}s")
-    except BaseException:
+    except BaseException as e:
         if pool is not None:
-            pool.terminate()        # not the queued candidates first
+            pool.kill()             # not the queued candidates first
+        if isinstance(e, WorkerDied):
+            raise WorkerDied("a process reading articles was killed before it finished, most often by the "
+                             "out-of-memory killer: give it more memory, or fewer --jobs") from e
         raise
-    finally:
-        if pool is not None:
-            pool.close()
-            pool.join()
+    if pool is not None:
+        pool.close()
     stats.update(disambiguation=left_out["disambiguation"], unplaced=left_out["unplaced"],
                  outside_bounds=left_out["outside"],
                  placed_by_article=sum(1 for p in pages if p.by_article),
@@ -1422,7 +1443,9 @@ def check_pack(path: str | os.PathLike[str], lang: str,
         problems.append(f"{a.article_count} front articles, {len(articles)} pages")
     out: dict[str, Any] = {"articles": len(articles), "checksum": checksum}
     if zimcheck:
-        res = subprocess.run([zimcheck, "-A", "-J", str(path)], capture_output=True, text=True)
+        # It prints links percent-decoded: "caf%E9.html" is not UTF-8.
+        res = subprocess.run([zimcheck, "-A", "-J", str(path)], capture_output=True,
+                             encoding="utf-8", errors="replace")
         try:
             report = json.loads(res.stdout)
         except ValueError:

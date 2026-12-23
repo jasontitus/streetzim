@@ -1232,7 +1232,8 @@ fetched far more GLO-30 than the region needed. Without a world DEM
   which cost a 404, and cells shared with GLO-30 included). Past the cap it
   covers the full squares of the lowest zoom that fits, and the zooms below
   that are filled over that part and are 0 m beyond it, far outside the
-  area;
+  area. Those zooms are kept in a folder of the area's own, so areas built
+  side by side in one cache do not take each other's;
 - the health check has two parts that do not trust each other. Every
   one-degree cell under every tile's square must be on disk or known sea
   (a 404 from every source); it asks the disk, not the plan. And every
@@ -1240,10 +1241,12 @@ fetched far more GLO-30 than the region needed. Without a world DEM
   with the mosaic for its zoom at 25 points: a tile reading 0 m where the
   DEM is more than 15 m from 0 (land, or ground below sea level) fails the
   build, whatever its file size. Interior tiles above z9 keep the size-based
-  blank check. Missing tiles are made again first. Sea reads 0 m in both
+  blank check. Missing tiles are made again first, and a tile that fails
+  is made once more from this area's own mosaic (a cache shared with a
+  neighbouring area may hold that area's). Sea reads 0 m in both
   and passes; no `TERRAIN_BLANK_TOLERATE` is needed;
-- a DEM download that fails for any reason but a 404 stops the build at
-  that cell, requests time out after 30 s, and all downloads together
+- six cells are downloaded at a time. A DEM download that fails for any
+  reason but a 404 stops the build and the other downloads, requests time out after 30 s, and all downloads together
   have a 30-minute budget (`TERRAIN_DOWNLOAD_BUDGET_S`); the error names
   `--no-terrain` (on Zimfarm, `terrain` set to `off`).
 

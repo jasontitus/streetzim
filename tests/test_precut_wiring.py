@@ -151,8 +151,10 @@ def test_main_passes_the_cut_flag_to_both_steps(monkeypatch, tmp_path, cut):
     monkeypatch.setattr(c, "_build_search", search)
     monkeypatch.setattr(c, "_build_wikidata", lambda **k: (None, None))
     monkeypatch.setattr(c, "_build_routing", routing)
+    pbf = tmp_path / "in.pbf"
+    pbf.touch()
     with pytest.raises(Stop):
-        c.main(["--bbox", BOX, "--pbf", "in.pbf"])
+        c.main(["--bbox", BOX, "--pbf", str(pbf)])
     assert got == {"search": cut, "routing": cut}
 
 

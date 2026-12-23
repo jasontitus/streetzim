@@ -134,7 +134,8 @@ def main():
         problems.append(f"{ZC} is not the official zimcheck ({zver!r}); set PACK_GATE_ZIMCHECK to zim-tools' zimcheck")
         out = ""
     else:
-        r = subprocess.run(LIMIT + [ZC, "-A", a.pack], capture_output=True, text=True)
+        # It prints links percent-decoded: "caf%E9.html" is not UTF-8.
+        r = subprocess.run(LIMIT + [ZC, "-A", a.pack], capture_output=True, encoding="utf-8", errors="replace")
         out = r.stdout + r.stderr
     zres = parse_zimcheck(out, z, p.prefix)
     checks["zimcheck_official"] = zres["ok"]
