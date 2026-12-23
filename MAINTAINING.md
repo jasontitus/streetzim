@@ -34,10 +34,12 @@ ZIM.
   scripts Open Sans lacks), `satellite_sources.py`, `paths.py`, `cli.py` (the
   `streetzim` command), `zim_metadata.py` and `scraperlib.py` (openZIM
   metadata rules), `progress.py` (Zimfarm progress file) and
-  `source_report.py`. `create_osm_zim.py` re-exports every top-level name
+  `source_report.py`, and `workers.py` (`WorkerPool`, the processes of every
+  parallel step: `multiprocessing.Pool` waits for ever when a worker is
+  killed). `create_osm_zim.py` re-exports every top-level name
   that used to be defined in it except the MapLibre download helpers
   (`MAPLIBRE_CDN`, `MAPLIBRE_VERSION`, `download_maplibre`), retired when
-  MapLibre was vendored, so `import create_osm_zim` callers keep working. At
+  MapLibre was vendored, and the unused `stitch_satellite_image`, so `import create_osm_zim` callers keep working. At
   import time it also needs `cloud/viewer_slots.py` and
   `cloud/search_shards.py`; later it lazily imports `cloud/{manifest_writer,
   wiki_articles, chip_shards, chip_rules, wikidata_titles}.py`,
@@ -99,7 +101,9 @@ python -m pytest tests -q          # ~2 min; tests needing big local ZIMs or too
 for t in tests/chip_rules_js.test.mjs tests/chip_shards_js.test.mjs \
          tests/search_shards_js.test.mjs tests/zim_reader_js.test.mjs \
          tests/test_zim_http_source.mjs tests/viewer_style_js.test.mjs \
-         tests/viewer_ui_js.test.mjs tests/viewer_ocr_js.test.mjs; do node "$t"; done
+         tests/viewer_ui_js.test.mjs tests/viewer_find_js.test.mjs \
+         tests/sw_state_js.test.mjs tests/preview_proxy_js.test.mjs \
+         tests/build_page_js.test.mjs tests/viewer_ocr_js.test.mjs; do node "$t"; done
 ```
 
 CI (`.github/workflows/ci.yml`) runs all of that, with coverage, then builds
@@ -174,7 +178,7 @@ Rules that keep published ZIMs working:
 | `STREETZIM_WIKI_MAX_PER_MIN` | at most this many of those requests start per minute (default 120, under Wikimedia's 200 a minute for an unauthenticated client with a descriptive User-Agent; 0 lifts the cap). The cap assumes one Wikimedia client per worker IP: lower it when several builds share an IP. An answer that took over 1 s is always followed by 5 s |
 | `STREETZIM_WIKI_RECHECK_MAX` | how many old empty article-cache markers (written before `.miss` files, possibly by a 429) one build re-checks (default 1000); the rest stay misses until a later build |
 | `STREETZIM_WIKI_CONTACT` | optional: an operator address appended to the Wikipedia/Wikidata User-Agent (`cloud/wikimedia_http.py`); the default names the project's issue tracker |
-| `STREETZIM_REQUIRE_ZIMCHECK=1` | `validate_zim.py` fails when `zimcheck` is not installed (otherwise skipped) |
+| `STREETZIM_REQUIRE_ZIMCHECK=1` | `validate_zim.py` fails when `zimcheck` is not installed or cannot start (otherwise skipped); one that starts and crashes always fails |
 | `STREETZIM_SKIP_ZIMCHECK=1` | skip zimcheck in the validator |
 | `ZIMRU_ZIMCHECK` | optional: a faster drop-in `zimcheck` for very large ZIMs; the standard `zimcheck` is used otherwise |
 | `STREETZIM_NODE_LOC_DIR` | fast scratch volume for the routing node-location store (default `/data`, falling back to the output directory) |

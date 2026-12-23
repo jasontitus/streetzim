@@ -159,10 +159,11 @@ jobs:
                    tests/search_ranges_js.test.mjs tests/search_word_rule_js.test.mjs \
                    tests/zim_reader_js.test.mjs \
                    tests/test_zim_http_source.mjs tests/viewer_style_js.test.mjs \
-                   tests/viewer_ui_js.test.mjs tests/viewer_search_js.test.mjs \
+                   tests/viewer_ui_js.test.mjs tests/viewer_find_js.test.mjs tests/viewer_search_js.test.mjs \
                    tests/viewer_routing_pickers_js.test.mjs tests/browser_state_js.test.mjs \
                    tests/viewer_i18n_js.test.mjs tests/viewer_wikipacks_js.test.mjs \
                    tests/sw_back_bar_js.test.mjs tests/sw_state_js.test.mjs tests/build_proxy_merged_js.test.mjs \
+                   tests/preview_proxy_js.test.mjs tests/build_page_js.test.mjs \
                    tests/viewer_ocr_js.test.mjs; do
             echo "::group::$t"
             node "$t"
@@ -505,6 +506,16 @@ jobs:
             CHROME_PATH="$(command -v google-chrome || command -v chromium)" \
             node tools/tap_label_check.mjs | tee tap-label.txt
           grep -q '^TAP LABEL OK' tap-label.txt
+
+      # Focus, Tab, Enter and the camera with the result strip, the place
+      # sheet and the search box: what the Node tests' stand-ins for the page
+      # cannot show. Uses the kiwix-serve started by the overlap-check step.
+      - name: The results and the search box from the keyboard (find-keys check)
+        run: |
+          ZIM_ORIGIN=http://127.0.0.1:8902/content/osm-monaco-ci \
+            CHROME_PATH="$(command -v google-chrome || command -v chromium)" \
+            node tools/find_keys_check.mjs | tee find-keys.txt
+          grep -q '^FIND KEYS OK' find-keys.txt
 
       # Search with a photo (--ocr, docs/ocr.md): photos of street signs
       # drawn in the page are read by the PaddleOCR models in the ZIM and

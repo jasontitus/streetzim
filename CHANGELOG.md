@@ -10,12 +10,49 @@ noticed them.
 
 | Period | What arrived |
 |---|---|
+| December 2026 | A review for reliability, speed and ease of use: builds that stop with a reason instead of hanging or shipping gaps, the category cards by keyboard and screen reader, steadier directions, slow links and full phones on the website |
 | October 2026 | Search with a photo (offline sign reading, `--ocr`), with results that say what they are, zoom into the photo, Russian and Ukrainian plates and city maps to try it on; the library page; maps with today's viewer without a new upload; walking and cycling routing with turn restrictions; maps in other languages, German first; border clip; search in Indic, Thai and native scripts; builds that fit a 16 GB container |
 | Late September 2026 | The `streetzim` command and Docker image for Zimfarm; dark theme, POI icons, right-to-left and more scripts; search for administrative areas; maps open on the region's main city; areas across the antimeridian |
 | Early September 2026 | The 2026-09 data refresh; blank terrain fixed at its root; search and Find sharded for locality; Wikipedia articles with pictures; Preview streams any map into the browser; viewer slots; 11 European regional ZIMs and Light variants |
 | May to August 2026 | Single-pass build; Find as a maps app (chip rail, carousel, place sheet); routing in a Web Worker; bundled Wikipedia articles; about 22 new regions; per-region torrents |
 | April 2026 | Offline routing and Drive mode; Overture addresses and places; the Find page; archive.org, the streetzim.web.app catalog and the /drive PWA; the first published regions; a validator and a browser smoke test |
 | March 2026 | Vector maps in a ZIM; offline search; 3D terrain; satellite imagery; Wikidata popups |
+
+## December 2026
+
+**Highlights:** a review of the builder, the viewer and the website for
+reliability, speed and ease of use, with every fix attacked by a second
+reader: steps that hung or quietly shipped less than was asked now stop and
+say why, and driving, search and the category cards hold up on slow links, by
+keyboard and with a screen reader.
+
+### Viewer
+- The category cards keep the keyboard's focus with the current card: the arrows, Tab and Enter agree on which it is, Tab stays inside an open place sheet, and closing it goes back to the card. Screen readers hear the card's name, which search result is chosen, and that a search is still loading (2026-12-23)
+- Fixed: words typed before the search index had arrived were never searched for; an index that did not answer looked like "no results", and Enter now asks for it again (2026-12-23)
+- Fixed: a category still loading could open its cards over a search result picked meanwhile; narrowing a category (its second row of chips) moved the map though its results were in view (2026-12-23)
+- Fixed: Directions could show a route that did not match the names in its fields: an end that has no road near it now loses its name, node and marker together and the reason stays on screen, typing in a field stops the route being computed for the old one, and a late GPS position no longer replaces a start being typed (2026-12-23)
+- Drive mode says why when it cannot start; Re-route can be tapped again after 8 s or 150 m instead of waiting for an answer that may not come (2026-12-23)
+- Fixed: where the viewer routes without a Web Worker (Kiwix on iOS), a place on a street cut off from the rest of the map, such as a harbour's, gave "No route found"; the route now starts or ends at the nearest street that can be reached, as it did with the worker (2026-12-23)
+- The Find page says when part of a search could not be loaded, instead of listing what it has as if it were all (2026-12-23)
+
+### Website
+- Fixed: a map streamed into the browser waited for ever on a connection that had died (a phone changing networks); when nothing at all has arrived for 30 s the read is asked for again, then given up with a message. A slow link that still delivers is waited for (2026-12-23)
+- Fixed: an update of the offline app met on a bad connection or a full phone could lose files it had, so that the app no longer opened offline; the page and its scripts could come from two versions (2026-12-23)
+
+### Building
+- The builder stops with a reason where it used to hang or ship less than was asked: a worker process killed for lack of memory ends the build instead of leaving it waiting for good; a satellite source that is gone for two minutes ends it instead of a map without imagery; `--satellite` or `--terrain` without a box, a file that is not there, a bad `--bbox` or `--map-center` and an output folder that cannot be written are refused at once, in one line; a build that is killed takes its worker processes with it, which kept `create_osm_zim.py | tee log` waiting (2026-12-23)
+- `--satellite-quality` other than the default (40 for AVIF, 65 for WebP) keeps its tiles in a cache folder of its own, `…_q<N>`: tiles cached at another quality used to be taken as they were. The first such build encodes its tiles again, from the kept sources (2026-12-23)
+- Satellite tiles that a rate limit or a short outage cost are asked for once more at the end of the download, instead of leaving holes in the map (2026-12-23)
+- Fixed: two neighbouring areas built with terrain in the same cache could fail each other's terrain check, or take each other's lowest zooms, which are flat outside the area they were made for; and the repair of tiles across a 1-degree edge made good tiles 0 m where the DEM cache lacked a cell (2026-12-23)
+- Fixed: a font server that could not be reached was asked five times for each of 768 files, some 14 minutes, before the build stopped; now the build gives up after 32 failures in a row (2026-12-23)
+- Places mapped as areas or relations (palaces, harbours, parks, lakes) link their Wikipedia article, and `--bundle-wiki-articles` includes it: 62 articles instead of 54 for Monaco (2026-12-23)
+- Fixed: Wikidata areas and heights given in hectares, feet and other units were shown as if they were km² and metres. Values already in the cache are fetched again; until they are, the map leaves them out (2026-12-23)
+- Fixed: far from the equator, a place's label could name a town that was not the nearest (2026-12-23)
+
+### Checks and tools
+- The validator fails a map when zimcheck crashes, is killed or finds a broken link with letters outside ASCII (it used to pass or skip), and when a category's shards are missing (2026-12-23)
+- `cloud/repackage_zim.py` keeps every metadata entry, picture size and the map's language, and puts the new file in place only once it is whole (2026-12-23)
+- A new browser check of the category cards and search by keyboard, `tools/find_keys_check.mjs`, runs in CI (2026-12-23)
 
 ## Late October 2026
 
