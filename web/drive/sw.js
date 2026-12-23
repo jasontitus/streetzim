@@ -975,12 +975,14 @@ async function serveFromZim(viewerPath, request, event) {
 // until any answer arrives.
 const SHELL_WAIT_MS = 5000;
 const SHELL_WAIT_AGAIN_MS = 1000;
+const SHELL_WAIT_OWN_MS = 30000;        // for a page's own deploy's scripts (cachedPages)
 let overdueAt = -Infinity;
 // Resolves when a shell request that starts now has waited long enough;
 // `stop` ends the clock.
-function shellDeadline() {
+function shellDeadline(own) {
   let timer;
-  const wait = Date.now() - overdueAt < 60000 ? SHELL_WAIT_AGAIN_MS : SHELL_WAIT_MS;
+  const wait = own ? SHELL_WAIT_OWN_MS
+    : Date.now() - overdueAt < 60000 ? SHELL_WAIT_AGAIN_MS : SHELL_WAIT_MS;
   const passed = new Promise((resolve) => {
     timer = setTimeout(() => { overdueAt = Date.now(); resolve(); }, wait);
   });
@@ -994,8 +996,7 @@ function shellDeadline() {
 // once this worker stops or a newer one takes over, and what the page asks
 // for after that is network-first again. A reload is a new client.
 // The reverse, name '': a page of another deploy than the cache's. Its
-// scripts are waited for past the deadline; the cache's are for when the
-// network fails.
+// scripts are waited for longer; the cache's are for when the network fails.
 const cachedPages = new Map();
 function pinPage(id, name) {
   if (!id) return;
@@ -1040,8 +1041,7 @@ function shellResponse(event, missing) {
   const from = req.mode === 'navigate' ? undefined : cachedPages.get(event.clientId);
   const orCached = (answer) => answer.catch(async () => (await cached()) || missing());
   const networkFirst = () => {
-    if (from === '') return orCached(net);
-    const deadline = shellDeadline();
+    const deadline = shellDeadline(from === '');
     const overdue = deadline.passed.then(() => cached()).then((res) => res || net);
     overdue.catch(() => {});
     return orCached(Promise.race([net, overdue])).finally(deadline.stop);
@@ -1049,7 +1049,7 @@ function shellResponse(event, missing) {
   if (req.mode === 'navigate') {
     return networkFirst().then(async (res) => {
       if (hit && res === hit.res) pinPage(event.resultingClientId, hit.name);
-      else {
+      else if (res.type !== 'opaqueredirect') {   // /viewer/index.html → /viewer/: asked for next
         const kept = await shellMatch(req.url).catch(() => null);
         const tag = kept && kept.res.headers.get('ETag');
         if (!tag || tag !== res.headers.get('ETag')) pinPage(event.resultingClientId, '');

@@ -397,18 +397,27 @@ test('a page of a newer deploy waits for its own scripts; one of the same deploy
   const script = sw.get('/drive/viewer/maplibre-gl.js', 'GET', 'new');
   await new Promise((r) => setTimeout(r, 20));
   sw.elapse(5000);
+  const stalled = sw.get('/drive/viewer/maplibre-gl.css', 'GET', 'new');
   await new Promise((r) => setTimeout(r, 20));
   slow.resolve('v2');
   assert.equal(await (await within(3000, script)).text(), 'v2');
+  assert.equal(await (await within(3000, stalled)).text(), 'v2');
   down = true;
   assert.equal(await (await sw.get('/drive/viewer/maplibre-gl.js', 'GET', 'new')).text(), 'v1', 'better than none');
-  const same = shell((path) => (path === '/drive/viewer/' ? tagged('v1') : new Promise(() => {})),
-    { [SHELL]: shellFiles('v1') }, { '/drive/viewer/': { ETag: '"v1"' } });
-  await same.get('/drive/viewer/', 'GET', 'page', true);
-  const late = same.get('/drive/viewer/maplibre-gl.js', 'GET', 'page');
-  await new Promise((r) => setTimeout(r, 20));
-  same.elapse(5000);
-  assert.equal(await (await within(3000, late)).text(), 'v1');
+  const redirect = () => Object.defineProperty(new Response(null), 'type', { value: 'opaqueredirect' });
+  const [same, hung] = ['v1', 'v2'].map((now) => shell((path) => (path === '/drive/viewer/' ? tagged(now)
+    : path === '/drive/viewer/index.html' ? redirect() : new Promise(() => {})),
+  { [SHELL]: shellFiles('v1') }, { '/drive/viewer/': { ETag: '"v1"' } }));
+  // Also by way of a redirect, as from the Find page back to the map; and a
+  // newer page whose script hangs gets the cache's in the end.
+  for (const [sw2, how, ms] of [[same, 'direct', 5000], [same, 'redirect', 5000], [hung, 'direct', 30000]]) {
+    if (how === 'redirect') await sw2.get('/drive/viewer/index.html', 'GET', how, true);
+    await sw2.get('/drive/viewer/', 'GET', how, true);
+    const late = sw2.get('/drive/viewer/maplibre-gl.js', 'GET', how);
+    await new Promise((r) => setTimeout(r, 20));
+    sw2.elapse(ms);
+    assert.equal(await (await within(3000, late)).text(), 'v1', `${how} ${ms}`);
+  }
 });
 
 test('an update installs without a file the old cache did not have either', async () => {

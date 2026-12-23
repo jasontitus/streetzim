@@ -108,6 +108,36 @@ def test_a_worker_killed_while_it_sends_its_result_ends_the_build(tmp_path, run)
     assert "died:" in out
 
 
+def test_a_pool_ended_while_a_result_is_sent_lets_the_build_end(tmp_path):
+    # Within the watcher's first second.
+    out = _run(tmp_path, """
+        import time
+        from streetzim.workers import WorkerPool
+
+        def big(n):
+            return b"x" * 300_000_000
+
+        if __name__ == "__main__":
+            for wait in (0.3, 0.5, 0.7):
+                pool = WorkerPool(2)
+                pool._executor.submit(big, 1)
+                time.sleep(wait)
+                pool.kill()
+            print("ended")
+        """)
+    assert "ended" in out
+
+
+def test_a_pool_dropped_unused_leaves_no_thread():
+    pool = W.ProcessPoolExecutor(1)
+    W.watch_workers(pool, every=0.05)
+    watcher = next(t for t in threading.enumerate() if t.name == "worker-watch" and t.is_alive())
+    time.sleep(0.3)                     # it has looked at the pool
+    del pool
+    watcher.join(5)
+    assert not watcher.is_alive()
+
+
 def test_the_items_are_taken_as_needed():
     taken = []
 

@@ -90,6 +90,7 @@ def watch_workers(executor: ProcessPoolExecutor, every: float = 1.0, grace: floa
                 if manager is None:
                     if pool is None or getattr(pool, "_shutdown_thread", True):
                         return
+                    del pool
                     continue
                 del pool
             if not manager.is_alive():
@@ -169,12 +170,16 @@ class WorkerPool:
         # ProcessPoolExecutor.terminate_workers() is this, from Python 3.14.
         running: dict[int, Any] = dict(getattr(self._executor, "_processes", None) or {})
         manager: Any = getattr(self._executor, "_executor_manager_thread", None)
+        results: Any = getattr(self._executor, "_result_queue", None)
         for process in running.values():
             process.terminate()
         self._executor.shutdown(wait=False, cancel_futures=True)
         # The executor's own thread reaps the workers too. Whichever of the two
         # comes second may take a worker for still running, so let it end first.
         if manager is not None:
+            manager.join(2)
+            if manager.is_alive() and hasattr(results, "_writer"):
+                results._writer.close()         # as watch_workers does
             manager.join(10)
         for process in running.values():
             process.join(10)
