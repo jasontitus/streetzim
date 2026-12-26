@@ -689,8 +689,9 @@ def _download_dem(sources, fpath, stats, say=print):
     progress lines.
 
     Returns "ok", "sea" (404 from every source) or "failed" (anything else:
-    the caller must not treat the cell as sea)."""
-    all_404 = True   # only a 404 from EVERY source means "ocean"
+    the caller must not treat the cell as sea). Only a 404 moves on to the
+    next source: a coarser file fetched because the first one was down for
+    a while would stay in the cache under the finer one's name."""
     for try_url, label in sources:
         req = urllib.request.Request(try_url, headers={"User-Agent": "streetzim/1.0"})
         say(f"    Downloading {os.path.basename(fpath)} ({label})...")
@@ -735,11 +736,9 @@ def _download_dem(sources, fpath, stats, say=print):
                 if e.code == 404:
                     say(f"      {os.path.basename(fpath)}: 404 on {label}")
                     break
-                all_404 = False
                 say(f"      Warning: {os.path.basename(fpath)}: HTTP {e.code} from "
                     f"{label} (attempt {attempt}/3)")
             except Exception as e:
-                all_404 = False
                 say(f"      Warning: failed to download {os.path.basename(fpath)} from "
                     f"{label} (attempt {attempt}/3): {e}")
             finally:
@@ -750,7 +749,9 @@ def _download_dem(sources, fpath, stats, say=print):
                         pass
             if attempt < 3 and not stats.stop.is_set():
                 time.sleep(2 * attempt)
-    return "sea" if all_404 else "failed"
+        else:
+            return "failed"
+    return "sea"
 
 
 def _resolve_cell(fpath, sources, stats):

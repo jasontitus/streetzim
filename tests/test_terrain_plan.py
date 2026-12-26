@@ -654,8 +654,9 @@ def test_http_404_is_sea_and_anything_else_is_a_failure(tmp_path, monkeypatch, c
     assert got == {"sea": None, "failed": "failed", "ok": fpath}[want]
     assert os.path.exists(fpath + ".nodata") == (want == "sea")
     assert all(t == T.DEM_HTTP_TIMEOUT_S == 30 for _, t in seen)
-    # 404: each source once. 500: three attempts per source.
-    assert len(seen) == {"sea": 2, "failed": 6, "ok": 1}[want]
+    # 404: each source once. 500: three attempts, and no GLO-90 file in the
+    # GLO-30 one's place because that server was down.
+    assert len(seen) == {"sea": 2, "failed": 3, "ok": 1}[want]
     assert "copernicus-dem-30m" in seen[0][0]
     # Past the budget, no further request is made at all.
     seen.clear()
