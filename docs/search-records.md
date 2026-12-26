@@ -24,7 +24,7 @@ Optional keys (absent when empty):
 
 | key | meaning |
 |---|---|
-| `nn` | OSM's own `name` when `n` is another (usually English) name: `"北京大学"` beside `n` `"Peking University"`. From the tiles' `name` (OpenFreeMap) or `name_int` (StreetZim's tilemaker, written when OSM's `name` differs from `name:latin`); the first of a `;` list; left out when it has under 2 characters, equals `n` once folded, or one contains the other |
+| `nn` | OSM's own `name` when `n` is another (usually English) name: `"北京大学"` beside `n` `"Peking University"`. From the tiles' `name` (OpenFreeMap) or `name_int` (StreetZim's tilemaker, written when OSM's `name` differs from `name:latin`); the first of a `;` list; left out when it has under 2 characters, equals `n` once folded, or one contains the other (`n` as whole words: "Milano" is kept beside "Milan") |
 | `nl` | a build in another language (`--language`): the English / Latin name when it differs from `n` and `nn` (`n` is then OSM's `name:<language>`, else the place's own name) |
 | `ln` | names in other languages, `{lang: name}`, on a language-ready map (map-config `tileLanguages`): `{"de": "Genf", "it": "Ginevra", "ru": "Женева"}` for Geneva. [Below](#names-in-other-languages-ln) |
 | `w` | Wikipedia title from the OSM `wikipedia` tag, for example `en:Lincoln_Memorial` |

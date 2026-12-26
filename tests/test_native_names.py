@@ -121,6 +121,11 @@ def test_written_zim(tmp_path, source):
     ({"name:latin": "Higashi-Kyushu Expwy", "name_int": "東九州自動車道;延岡道路"}, "東九州自動車道"),
     ({"name:latin": "Hotel Itami", "name_int": "HOTEL ITAMI（ホテル伊丹）"}, None),
     ({"name:latin": "Unazuki Onsen (宇奈月)", "name_int": "宇奈月"}, None),
+    ({"name:latin": "Hotel Itami", "name_int": "Hotel Itami, Osaka"}, None),
+    # A longer word is another name: typing it does not find the English one.
+    ({"name:latin": "Milan", "name_int": "Milano"}, "Milano"),
+    ({"name:latin": "Antwerp", "name": "Antwerpen"}, "Antwerpen"),
+    ({"name:latin": "Milan Central", "name_int": "Milano Centrale"}, "Milano Centrale"),
 ])
 def test_native_name_rules(props, want):
     assert E.native_name(props, props["name:latin"]) == want

@@ -24,6 +24,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 import sqlite3
 import time
 
@@ -153,15 +154,20 @@ def native_name(props, name):
     is another one (an English name:latin): OpenFreeMap tiles carry it as
     ``name``, StreetZim's tilemaker tiles as ``name_int`` (written only
     when OSM's name differs from name:latin). None when it is the same
-    name once folded, or shorter than two characters."""
+    name once folded, one holds the other, or it is shorter than two
+    characters."""
     from cloud.search_shards import norm
     nat = (props.get("name") or props.get("name_int") or "").strip()
     # An OSM ";" list ("東九州自動車道;延岡道路"): its first name.
     nat = nat.split(";")[0].strip()
     a, b = norm(nat), norm(name)
     # The same name, or one holding the other ("HOTEL ITAMI（ホテル伊丹）"):
-    # nothing a search would miss, and the result line would repeat it.
-    if len(nat) < 2 or a == b or (b and b in a) or (a and a in b):
+    # nothing a search would miss, and the result line would repeat it. The
+    # English name counts as held only as whole words: "Milano" is another
+    # name than "Milan", which nobody typing "milano" would find.
+    if len(nat) < 2 or a == b or (a and a in b):
+        return None
+    if b and b in a and re.search(rf"(?<!\w){re.escape(b)}(?!\w)", a):
         return None
     return nat
 
