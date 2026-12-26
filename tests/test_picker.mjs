@@ -4,7 +4,8 @@
 //   - a local pick is validated, checked against the storage estimate,
 //     written to IndexedDB from the page, opened by the worker, and the
 //     page moves on to the viewer;
-//   - a pick bigger than the free quota opens without a durable copy;
+//   - a pick bigger than the free quota opens without a durable copy, but
+//     never removes a saved map without asking;
 //   - ?zim= does not auto-stream under Data Saver, but Stream still does;
 //   - ?zim= never replaces a map picked from the device by itself: the same
 //     file is opened (also with another viewer's code or a browser's "(1)"
@@ -205,6 +206,45 @@ async function main() {
       await page.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 15000 });
     };
     const link = (name) => '?zim=' + encodeURIComponent(origin + '/' + name);
+
+    await scenario('a pick there is no room for asks before it removes the saved map', noFsAccess, async (page) => {
+      const asked = [];
+      let answer = false;
+      page.on('dialog', (d) => { asked.push(d.message()); return answer ? d.accept() : d.dismiss(); });
+      await ready(page);
+      await pick(page);
+      await inViewer(page);
+      const room = (quota) => page.evaluate((q) => Object.defineProperty(navigator, 'storage', { configurable: true, value: {
+        estimate: () => Promise.resolve({ quota: q, usage: q - 1 }), persist: () => Promise.resolve(false) } }), quota);
+      const other = path.join(siteDir, 'other.zim');
+      // Declined: the saved map is still there, in a new worker too.
+      await ready(page, '?picker=1');
+      await room(zim.length);
+      await pick(page, other);
+      await titled(page, /^ZIM loaded$/);
+      assert.equal(asked.length, 1);
+      assert.match(asked[0], /^Remove your saved copy of synthetic\.zim\?[^]*other\.zim/);
+      assert.doesNotMatch(asked[0], /To save the new map/);
+      assert.equal(new URL(page.url()).pathname, '/drive/');
+      let r = await ask(page, { type: 'status' });
+      assert.deepEqual([r.name, r.session, r.loaded], ['synthetic.zim', false, true]);
+      // It would fit without the saved one: says how to save it.
+      await room(1e9);
+      await pick(page, other);
+      await page.waitForFunction(() => !document.getElementById('pick-btn').disabled);
+      assert.match(asked[1], /To save the new map instead, press Cancel, then Remove/);
+      // Agreed: opened for the session. The next needs no question.
+      answer = true;
+      await pick(page, other);
+      await inViewer(page);
+      r = await ask(page, { type: 'status' });
+      assert.deepEqual([r.name, r.session], ['other.zim', true]);
+      await ready(page, '?picker=1');
+      await room(zim.length);
+      await pick(page);
+      await inViewer(page);
+      assert.deepEqual([asked.length, (await ask(page, { type: 'status' })).name], [3, 'synthetic.zim']);
+    });
 
     await scenario('?zim= with a saved map: another file waits for Stream, the same one just opens', noFsAccess, async (page) => {
       await ready(page);

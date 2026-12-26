@@ -487,9 +487,23 @@
             // opens on an iPhone: Safari will not put that in IndexedDB at
             // any price, but it reads it off disk fine.
             dbg('storage estimate too small, opening session-only', est);
+            // Opening it this way removes the map saved in the browser (the
+            // worker holds one), which may have taken minutes to copy and
+            // is all there is offline: only when the person says so.
+            const fits = file.size * 1.02 <= est.quota;     // with nothing saved
+            const mine = await localMap();
+            if (mine && !mine.session && !confirm(
+              'Remove your saved copy of ' + mine.name + '?\n\n' +
+              'There is no room to save ' + file.name + ' (' + size + ') as well. Opening it removes the saved map ' +
+              'from this browser, and the new one is not saved: you would have to pick its file again each time.' +
+              (fits ? '\n\nTo save the new map instead, press Cancel, then Remove, and pick the file again.' : ''))) {
+              await refreshStatus();
+              setBusy(false);
+              return;
+            }
             setStatus('warn', 'Opening without saving…',
-              file.name + ' · ' + size + ' — too large for this browser to store, '
-              + 'reading it directly instead.');
+              file.name + ' · ' + size + (fits ? ' — not enough free room to store it, '
+                : ' — too large for this browser to store, ') + 'reading it directly instead.');
             const sess = await askSW({ type: 'set-zim', blob: file,
                                        name: file.name, session: true });
             if (!sess || !sess.ok) throw new Error(sess && sess.error || 'could not open the file');
