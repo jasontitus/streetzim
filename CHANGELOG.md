@@ -10,7 +10,7 @@ noticed them.
 
 | Period | What arrived |
 |---|---|
-| December 2026 | A review for reliability, speed and ease of use: builds that stop with a reason instead of hanging or shipping gaps, the category cards by keyboard and screen reader, steadier directions, slow links and full phones on the website |
+| December 2026 | A review for reliability, speed and ease of use: builds that stop with a reason instead of hanging or shipping gaps, the category cards by keyboard and screen reader, steadier directions, slow links and full phones on the website; one panel at a time over the map; turn arrows that follow the road; the online preview limited to the project's own maps |
 | October 2026 | Search with a photo (offline sign reading, `--ocr`), with results that say what they are, zoom into the photo, Russian and Ukrainian plates and city maps to try it on; the library page; maps with today's viewer without a new upload; walking and cycling routing with turn restrictions; maps in other languages, German first; border clip; search in Indic, Thai and native scripts; builds that fit a 16 GB container |
 | Late September 2026 | The `streetzim` command and Docker image for Zimfarm; dark theme, POI icons, right-to-left and more scripts; search for administrative areas; maps open on the region's main city; areas across the antimeridian |
 | Early September 2026 | The 2026-09 data refresh; blank terrain fixed at its root; search and Find sharded for locality; Wikipedia articles with pictures; Preview streams any map into the browser; viewer slots; 11 European regional ZIMs and Light variants |
@@ -24,10 +24,24 @@ noticed them.
 reliability, speed and ease of use, with every fix attacked by a second
 reader: steps that hung or quietly shipped less than was asked now stop and
 say why, and driving, search and the category cards hold up on slow links, by
-keyboard and with a screen reader.
+keyboard and with a screen reader. Then a closer look at what the maps say:
+turn arrows, names in the map's language, and what the bundled Wikipedia
+articles lost. The online preview opens only the project's own maps.
+
+### Security
+- **The online preview opens only the project's own archive.org items, by exact name.** It took any item called `streetzim-…`, which anyone can make, and a page in such a ZIM could run scripts on the website's origin. The picker and both proxies now go by a list; the site build adds a new map to it when the uploader is the project's, and commits the list. As a second layer, a ZIM's own pages may run no script but the "Back to map" link's (2026-12-26; ef385511, dbea079a, 9539a5cb, e749edd1)
 
 ### Viewer
-- Directions stays on screen when a category tapped before it finishes loading (2026-12-26)
+- **One panel at a time over the map:** Nearby, Directions and Find results used to lie over each other. Opening one now hides the one showing, and closing it brings that one back as it was left (2026-11-24; fd5288a3)
+- **Start is in the header of the Directions panel too**, folded or not; it was below the fold on a phone (2026-11-24; fd5288a3)
+- The name of the road a route follows is drawn over the route instead of under it (2026-11-24; ba720857)
+- **Maps in another language name places in it everywhere:** the Find page, its cards and "Search near", Nearby, popups, the place sheet and Directions say Genf like the label and the search box do, not Geneva (2026-12-26; 7923ee42, f3568f49)
+- Fixed: a place's popup took the cursor from a search box tapped meanwhile, the Directions panel folded away while one of its boxes was typed in, and the search bar could be scrolled off the screen (2026-11-24; ba720857)
+- Fixed: category results that arrived late covered a Directions panel opened meanwhile (2026-12-26; e749edd1)
+- Fixed: on a small screen the address suggestions of the Directions panel were cut off after about one row (2026-12-26; 5c716ab0)
+- Fixed: "Directions to here" of a tapped place led to where the finger was, kilometres off on a city's label at a low zoom; it now leads to the place (2026-12-26; 1c45f5a1)
+- Fixed: maps across the antimeridian (Alaska) opened at their home view instead of at a link or saved view east of it (2026-12-26; 286b550d)
+- Fixed: Wikipedia articles in a map built without Wikidata could not be reached; such a map now has the Wiki button, panel and links (2026-12-26; 35f69de0)
 - The category cards keep the keyboard's focus with the current card: the arrows, Tab and Enter agree on which it is, Tab stays inside an open place sheet, and closing it goes back to the card. Screen readers hear the card's name, which search result is chosen, and that a search is still loading (2026-12-23)
 - Fixed: words typed before the search index had arrived were never searched for; an index that did not answer looked like "no results", and Enter now asks for it again (2026-12-23)
 - Fixed: a category still loading could open its cards over a search result picked meanwhile; narrowing a category (its second row of chips) moved the map though its results were in view (2026-12-23)
@@ -36,11 +50,37 @@ keyboard and with a screen reader.
 - Fixed: where the viewer routes without a Web Worker (Kiwix on iOS), a place on a street cut off from the rest of the map, such as a harbour's, gave "No route found"; the route now starts or ends at the nearest street that can be reached, as it did with the worker (2026-12-23)
 - The Find page says when part of a search could not be loaded, instead of listing what it has as if it were all (2026-12-23)
 
+### Navigation
+- **Turn arrows follow the road:** the arrow shows the bend at the junction itself, not the direction from wherever the driver is or the segment after it; exits and ramps point to their side, and roundabouts go round the way the route does (they always showed traffic that keeps left) (2026-12-26; c87031e6, 5191af90, 397e100c)
+- Fixed: on the polar map of Antarctica turns were up to hundreds of metres off, and over the antimeridian a position could count as far off the route (2026-12-26; 7c4bedd2, 19f5a9b9)
+- Walk and Bike stay when a piece of the road graph does not arrive (a planned walk became a drive without a word), and are no longer offered on maps whose graph cannot plan them (2026-12-26; b7d77a6f, 7476477d)
+
+### Search
+- **Places are found by their own name beside the English one:** "Milano" finds Milan and "Antwerpen" Antwerp, and the place keeps its Wikipedia link. In a map built in another language, search and the Kiwix page use the label's spelling (Zürich, not Zurich). For maps built with a new search cache (2026-12-26; f8f7f760, eb3f00dd)
+- The Find page answers two typed characters without loading a whole prefix at once, thousands of files on the largest maps (2026-12-26; 77c68cce)
+- Fixed: the most common words on the largest maps ("Avenue 7" in the United States) found no address, without a message (2026-12-26; c009332e)
+- A doctor's office from Overture is called that, not "diagnostic services", and the Health category includes it (2026-12-26; cb7999b5)
+
+### Wikipedia articles
+For maps and language packs built from now on.
+- **Text the build used to drop stays:** superscripts and subscripts (12 km², 10⁶, XIXe) and an article's own numbered lists; bold and italic words side by side no longer run together (2026-12-26; bfd8e33d, d398bacb, 72fc8dce)
+- **Arabic, Persian, Hebrew, Urdu and other right-to-left articles run right to left** (2026-12-26; c13efb13)
+- Fixed: an article with "refers to" near its start was taken for a disambiguation page and left out (2026-12-26; c3b1ab53, 32a3db82)
+
 ### Website
+- **The picker asks before it removes a saved map** to open one there is no room to save, and removes only the one it asked about (2026-12-26; e34ce66b, 0c23b9d6)
+- A new map gets its Preview button once the deployed proxy serves it, not before (2026-12-26; e749edd1)
+- Fixed: a hard reload of the viewer said the open map was unusable and advised removing it (2026-12-26; 5a9ff7bd)
+- An offline viewer left with new and old files by a failed update is repaired by the next visit online (2026-12-26; e749edd1)
 - Fixed: a map streamed into the browser waited for ever on a connection that had died (a phone changing networks); when nothing at all has arrived for 30 s the read is asked for again, then given up with a message. A slow link that still delivers is waited for (2026-12-23)
 - Fixed: an update of the offline app met on a bad connection or a full phone could lose files it had, so that the app no longer opened offline; the page and its scripts could come from two versions (2026-12-23)
 
 ### Building
+- **A short Wikidata outage no longer leaves areas and elevations out of a map:** failed requests are repeated and an outage is waited out, up to 15 minutes a build; what is still missing is said at the end (2026-12-26; e749edd1)
+- **Businesses are no longer dropped for websites that are up:** a site that refuses the crawl's first kind of request is asked again as a browser would, and a parking company's site is no longer taken for a parked domain (2026-12-26; 7a326c89, dfde5c87)
+- When the 30 m elevation server fails, the build stops instead of keeping 90 m data under the 30 m name for all later maps (2026-12-26; 371dfacf)
+- Fixed: terrain at a region's edge could be 0 m over land at low zooms (western China, East Africa). Tiles already cached stay as they are (2026-12-26; 4964106c)
+- Fixed: a regional map built from a planet-sized MBTiles file without a search cache could find places all over the world (2026-12-26; 873642de)
 - The builder stops with a reason where it used to hang or ship less than was asked: a worker process killed for lack of memory ends the build instead of leaving it waiting for good; a satellite source that is gone for two minutes ends it instead of a map without imagery (`STREETZIM_ALLOW_SATELLITE_HOLES=1` takes the holes, for an old cache and no network); `--satellite` or `--terrain` without a box, a file that is not there, a bad `--bbox` or `--map-center` and an output folder that cannot be written are refused at once, without a page of usage; a build that is killed takes its worker processes with it, which kept `create_osm_zim.py | tee log` waiting (2026-12-23)
 - `--satellite-quality` other than the default (40 for AVIF, 65 for WebP) keeps its tiles in a cache folder of its own, `…_q<N>`: tiles cached at another quality used to be taken as they were. The first such build encodes its tiles again, from the kept sources (2026-12-23)
 - Satellite tiles that a rate limit or a short outage cost are asked for once more at the end of the download, instead of leaving holes in the map. A cache folder that is full or cannot be written no longer counts as a failed download, which shipped a map with hardly any imagery (2026-12-23)
@@ -51,6 +91,8 @@ keyboard and with a screen reader.
 - Fixed: far from the equator, a place's label could name a town that was not the nearest (2026-12-23)
 
 ### Checks and tools
+- `rollout_viewer_patch.sh` ships a new viewer to regions an earlier rollout shipped, which it used to skip without a word; `fresh_all.py --deploy` makes up for a site deploy that failed (2026-12-26; e44dfd00, 21474bf8)
+- `szim inspect https://…` reads a remote ZIM's tables only; with 1 MiB clusters it read the whole file (2026-12-26; 331e4166)
 - The validator fails a map when zimcheck crashes, is killed or finds a broken link with letters outside ASCII (it used to pass or skip), and when a category's shards are missing (2026-12-23)
 - `cloud/repackage_zim.py` keeps every metadata entry, picture size and the map's language, and puts the new file in place only once it is whole (2026-12-23)
 - A new browser check of the category cards and search by keyboard, `tools/find_keys_check.mjs`, runs in CI (2026-12-23)
