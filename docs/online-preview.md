@@ -76,8 +76,8 @@ No archive.org URL offers both, so `preview-proxy/` sits in between: a
 few dozen lines that forward a ranged `GET`/`HEAD` for one StreetZim
 file to `archive.org/download/`, follow the redirect to the storage
 node, stream the body back and add the CORS headers. It does not buffer
-or store anything, and it refuses everything that is not a
-`streetzim-*` item, a `.zim` file, or a single-range request, so it is
+or store anything, and it refuses everything that is not one of the
+project's own items, a `.zim` file, or a single-range request, so it is
 not a general archive.org proxy.
 
 The proxy is deployed as a Cloudflare Worker, named in

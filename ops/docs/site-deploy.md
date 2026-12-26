@@ -83,6 +83,12 @@ open web/index.html            # local preview in browser
   archive.org item exists. `web/generate.py` refuses to generate (and so
   to deploy) when a `cloud/regions.tsv` region is live on archive.org but
   has no `REGIONS` entry. Push the registry change and redeploy.
+  The run that first shows the map also adds its item to the online
+  preview's lists (`web/drive/preview-items.js`, `preview-proxy/items.js`)
+  and says so: commit both, then redeploy both workers (`npx wrangler
+  deploy` in `preview-proxy/` and in `build-proxy/`). Until then the
+  workers answer 403 for it, so its Preview button and its languages on
+  `/build/` do not work.
 
 ## What runs where
 

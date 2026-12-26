@@ -6,6 +6,7 @@ that can only report "not configured".
 """
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -131,3 +132,13 @@ def test_a_map_that_is_not_listed_gets_no_preview(tmp_path, monkeypatch):
     for e, want in zip(maps, (1, 0)):
         html = gen.render_lang_card(e, "de", preview=True)
         assert html.count('data-track="preview"') == want
+
+
+def test_every_preview_button_of_the_committed_site_opens_a_listed_item():
+    """The home page of each language: a map made in one language (German
+    Switzerland) is on that language's page only."""
+    pages = [ROOT / "web" / "index.html", *sorted((ROOT / "web").glob("*/index.html"))]
+    shown = {m for p in pages for m in re.findall(
+        r'href="/drive/\?zim=https://archive\.org/download/([^/"]+)/', p.read_text(encoding="utf-8"))}
+    assert len(shown) > 80 and "streetzim-switzerland-de" in shown
+    assert sorted(shown - gen.preview_items()) == []
