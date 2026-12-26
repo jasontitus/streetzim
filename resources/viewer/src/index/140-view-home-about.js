@@ -121,6 +121,22 @@ function _szHashSetsView(hash) {
   return /(?:^#|[#&?])(?:map|bounds|dest|origin|pin)=|find=results/.test(hash || '');
 }
 
+// A longitude in [-180, 180], as links and saved views carry it: the camera
+// of a map across the antimeridian can be past 180.
+function _szWrapLon(lon) {
+  return lon >= -180 && lon <= 180 ? lon : (((lon + 180) % 360) + 360) % 360 - 180;
+}
+
+// Is the point in the map's box? The box of an area across the antimeridian
+// is unwrapped (Alaska: 172 to 230, docs/formats.md), so the longitude is
+// tried a turn further too. True for a map without a box.
+function _szInBox(config, lat, lon) {
+  var b = config && config.bounds;
+  if (!b || b.length !== 4) return true;
+  if (lat < b[1] - 0.01 || lat > b[3] + 0.01) return false;
+  return [lon, lon + 360, lon - 360].some(function(x) { return x >= b[0] - 0.01 && x <= b[2] + 0.01; });
+}
+
 // The view `#map=zoom/lat/lon` names (applyHash, 120, reads the same), or
 // null: none, out of range, or beside `bounds=`, which wins there. With
 // `config`, also null for a view outside this map's box or below its
@@ -132,14 +148,9 @@ function _szHashView(hash, config) {
   var m = hash.match(/(?:^#|[#&?])map=(\d+\.?\d*)\/(-?\d+\.?\d*)\/(-?\d+\.?\d*)/);
   if (!m) return null;
   var z = parseFloat(m[1]), lat = parseFloat(m[2]), lon = parseFloat(m[3]);
-  if (!_szNum(z, 0, 24) || !_szNum(lat, -90, 90) || !_szNum(lon, -180, 180)) return null;
-  if (config) {
-    var b = config.bounds;
-    if (z < (config.minZoom || 0)) return null;
-    if (b && b.length === 4 &&
-        (lon < b[0] - 0.01 || lon > b[2] + 0.01 || lat < b[1] - 0.01 || lat > b[3] + 0.01)) return null;
-  }
-  return { center: [lon, lat], zoom: z, bearing: 0, pitch: 0 };
+  if (!_szNum(z, 0, 24) || !_szNum(lat, -90, 90) || !_szNum(lon, -540, 540)) return null;
+  if (config && (z < (config.minZoom || 0) || !_szInBox(config, lat, lon))) return null;
+  return { center: [_szWrapLon(lon), lat], zoom: z, bearing: 0, pitch: 0 };
 }
 
 // The fragment with `map=` set to the camera, first; bounds= goes (it would
@@ -149,7 +160,7 @@ function _szViewHash(hash, cam) {
   var rest = String(hash || '').replace(/^#/, '').split('&').filter(function(part) {
     return part && !/^(?:map|bounds)=/.test(part);
   });
-  return '#' + ['map=' + r(cam.zoom, 2) + '/' + r(cam.lat, 5) + '/' + r(cam.lng, 5)].concat(rest).join('&');
+  return '#' + ['map=' + r(cam.zoom, 2) + '/' + r(cam.lat, 5) + '/' + r(_szWrapLon(cam.lng), 5)].concat(rest).join('&');
 }
 
 function _szStampView(cam) {
@@ -174,14 +185,12 @@ function _szReadView(config, storage) {
   if (!v || !v.c || v.c.length !== 2) return null;
   if (v.h !== _szHomeFingerprint(config)) return null;   // opening view changed
   var lon = v.c[0], lat = v.c[1];
-  if (!_szNum(lon, -180, 180) || !_szNum(lat, -90, 90)) return null;
+  if (!_szNum(lon, -540, 540) || !_szNum(lat, -90, 90)) return null;
   var minZ = (config && config.minZoom) || 0;
   if (!_szNum(v.z, minZ, 22)) return null;
-  var b = config && config.bounds;
-  if (b && b.length === 4 &&
-      (lon < b[0] - 0.01 || lon > b[2] + 0.01 || lat < b[1] - 0.01 || lat > b[3] + 0.01)) return null;
+  if (!_szInBox(config, lat, lon)) return null;
   return {
-    center: [lon, lat],
+    center: [_szWrapLon(lon), lat],
     zoom: v.z,
     bearing: _szNum(v.b, -360, 360) ? v.b : 0,
     pitch: _szNum(v.p, 0, 85) ? v.p : 0
@@ -197,7 +206,7 @@ function _szHomeFingerprint(config) {
 function _szWriteView(config, storage, cam) {
   if (!storage || !cam) return false;
   function r(x, n) { var f = Math.pow(10, n); return Math.round(x * f) / f; }
-  var v = { c: [r(cam.lng, 5), r(cam.lat, 5)], z: r(cam.zoom, 2), h: _szHomeFingerprint(config) };
+  var v = { c: [r(_szWrapLon(cam.lng), 5), r(cam.lat, 5)], z: r(cam.zoom, 2), h: _szHomeFingerprint(config) };
   if (Math.abs(cam.bearing || 0) >= 0.5) v.b = r(cam.bearing, 1);
   if ((cam.pitch || 0) >= 0.5) v.p = r(cam.pitch, 1);
   try { storage.setItem(_szViewKey(config), JSON.stringify(v)); return true; }

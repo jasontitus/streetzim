@@ -1044,7 +1044,7 @@ function viewHelpers() {
     assert.ok(i > 0, name);
     return HTML.slice(i, HTML.indexOf('\n}\n', i) + 3);
   };
-  return fn('_szNum') + fn('_szHashView');
+  return fn('_szNum') + fn('_szWrapLon') + fn('_szInBox') + fn('_szHashView');
 }
 
 await ok('applyHash on load reads the URL the page opened with and flies to no map= view', () => {

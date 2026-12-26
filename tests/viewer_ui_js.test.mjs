@@ -153,6 +153,30 @@ await ok('deep links win over the saved view; a #map= view is where the map open
   assert.strictEqual(v._szOpeningCamera(CONFIG, '', s).zoom, 16);
 });
 
+await ok('a map across the antimeridian opens at links and saved views on either side of it', () => {
+  const v = loadView({ storage: memStorage() });
+  const s = v._szStorage();
+  const alaska = { name: 'Alaska', bounds: [172, 51, 230, 72], center: [-151, 61.5], zoom: 4, minZoom: 0 };
+  const at = (hash, config = alaska) => v._szOpeningCamera(config, hash, s).center;
+  assert.deepStrictEqual(at('#map=11/61.2181/-149.9003'), [-149.9003, 61.2181]);       // Anchorage
+  assert.deepStrictEqual(at('#map=11/52.9/173.1'), [173.1, 52.9]);                      // Attu
+  assert.deepStrictEqual(at('#map=11/61.2181/210.0997').map((x) => +x.toFixed(4)), [-149.9003, 61.2181]);   // written by an older viewer
+  for (const off of ['#map=11/47.6/-122.3', '#map=11/61/-129', '#map=11/61/171', '#map=11/61/999']) {
+    assert.deepStrictEqual(at(off), alaska.center, off);
+  }
+  // Panned there and reloaded; the camera can be past 180.
+  for (const lng of [-149.9003, 210.0997]) {
+    const cam = { lng, lat: 61.2181, zoom: 11, bearing: 20, pitch: 0 };
+    v._szWriteView(alaska, s, cam);
+    assert.deepStrictEqual(at(''), [-149.9003, 61.2181]);
+    assert.strictEqual(v._szViewHash('', cam), '#map=11/61.2181/-149.9003');
+    assert.strictEqual(v._szOpeningCamera(alaska, v._szViewHash('', cam), s).bearing, 20);
+  }
+  // Other maps as before: a turn further is not on them.
+  assert.strictEqual(v._szHashView('#map=14/43.74/7.42', CONFIG).center[0], 7.42);
+  assert.strictEqual(v._szHashView('#map=14/43.74/-172.58', CONFIG), null);
+});
+
 await ok('a reload keeps the bearing and pitch the URL cannot carry', () => {
   const v = loadView({ storage: memStorage() });
   const s = v._szStorage();

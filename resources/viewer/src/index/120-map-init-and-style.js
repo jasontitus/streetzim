@@ -621,7 +621,7 @@ if (!window.__szUnsupported) fetchConfig(1)
         }
       }
       if (m) {
-        var z = parseFloat(m[1]), lat = parseFloat(m[2]), lon = parseFloat(m[3]);
+        var z = parseFloat(m[1]), lat = parseFloat(m[2]), lon = _szWrapLon(parseFloat(m[3]));
         if (validLatLon(lat, lon) && isFinite(z) && z >= 0 && z <= 24) {
           if (!fitted && !first) map.flyTo({ center: [lon, lat], zoom: z, duration: 1500 });
         } else {
