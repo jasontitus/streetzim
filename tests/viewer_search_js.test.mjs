@@ -731,5 +731,12 @@ await okPage('Find: a map shown in a second language names places in it, on the 
   assert.deepStrictEqual(await shown({ language: 'it', baseLanguage: 'en' }), [true, ['Geneva', 'Geneva'], 'Geneva']);
   assert.deepStrictEqual(await shown({ language: 'de' }), [true, ['Geneva', 'Geneva'], 'Geneva']);
 });
+await okPage('Find: opened from the map, "Search near" names the town in the map\'s second language', async () => {
+  const town = { n: 'Geneva', nn: 'Genève', ln: { de: 'Genf' }, t: 'place', s: 'city', a: 46.2, o: 6.15 };
+  const near = async (cfg) => (await findPage({ hash: '#lat=46.2&lon=6.15', files: { ...FILES, '/map-config.json': cfg,
+    '/category-index/manifest.json': { chips: {}, categories: { place: 1 } }, '/category-index/place.json': [town] } })).near.value;
+  assert.strictEqual(await near({ language: 'de', baseLanguage: 'en' }), 'Genf');
+  assert.strictEqual(await near({}), 'Geneva');
+});
 
 console.log(`\n${pass} passed`);

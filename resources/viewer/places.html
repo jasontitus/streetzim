@@ -1524,7 +1524,7 @@ async function reverseGeocodeFromViewport(lat, lon) {
       const score = k * 1e6 - d;
       if (score > bestScore) {
         bestScore = score;
-        bestName = r.n || null;
+        bestName = shownName(r) || null;
       }
     }
     return bestName;
