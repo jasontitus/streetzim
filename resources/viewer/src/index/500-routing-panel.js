@@ -171,6 +171,7 @@ function initRouting(map, config) {
 
   function activate() {
     active = true;
+    if (map._szRoomy) map._szRoomy(true);     // a route may be wider than the screen shows of the map's box
     _cancelChipLoad();    // its results would open over the panel
     window.__streetzim_originBeingEdited = false;   // nothing is typed in a panel just opened
     if (toggleBtn) toggleBtn.classList.add('active-control');
@@ -247,6 +248,7 @@ function initRouting(map, config) {
 
   function deactivate() {
     active = false;
+    if (map._szRoomy) map._szRoomy(false);
     if (toggleBtn) toggleBtn.classList.remove('active-control');
     // Before the panel is hidden: this ends navigation, which puts the panel
     // back as it was when navigation started (shown).

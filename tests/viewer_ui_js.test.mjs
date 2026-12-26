@@ -1818,6 +1818,34 @@ await ok('safe area: a page under the phone\'s and Kiwix\'s bars keeps clear of 
   assert.strictEqual(p.got(), '106px 78px');
 });
 
+await ok('Directions: the whole box fits on the screen, on any shape of screen', () => {
+  const { room, init } = new Function(HTML.slice(HTML.indexOf('var SZ_MERC_LAT'), HTML.indexOf('// A result near the box edge'))
+    + '\nreturn { room: _szRoomyBounds, init: initRoomyBounds };')();
+  const my = (l) => Math.log(Math.tan(Math.PI / 4 + l * Math.PI / 360)) * 180 / Math.PI;
+  const kyiv = [[30.3, 50.35], [30.7, 50.55]];
+  for (const [w, h] of [[440, 807], [956, 370], [1280, 800]]) {
+    const r = room(kyiv, w, h);
+    const rw = r[1][0] - r[0][0], rh = my(r[1][1]) - my(r[0][1]);
+    assert.ok(Math.abs(rw / rh - w / h) < 1e-6, 'the shape of the screen');
+    assert.ok(rw >= 0.4 * 1.29 && rh >= (my(50.55) - my(50.35)) * 1.29, `${w}x${h}`);
+  }
+  const wide = [[-170, -60], [170, 70]];
+  assert.strictEqual(room(wide, 800, 400), wide);              // no wider than the world
+  assert.strictEqual(room(kyiv, 0, 0), kyiv);
+  // opened, turned on its side, closed
+  const set = [], on = {}, size = { clientWidth: 440, clientHeight: 807 };
+  const map = { getContainer: () => size, setMaxBounds: (b) => set.push(b), getMaxBounds: () => set[set.length - 1], on: (t, f) => { on[t] = f; } };
+  init(map, { bounds: [30.3, 50.35, 30.7, 50.55] });
+  on.resize(); assert.strictEqual(set.length, 0);
+  map._szRoomy(true); map._szRoomy(true);
+  assert.deepStrictEqual(set, [room(kyiv, 440, 807)]);
+  size.clientWidth = 956; size.clientHeight = 370; on.resize();
+  assert.deepStrictEqual(set[1], room(kyiv, 956, 370));
+  map._szRoomy(false);
+  assert.deepStrictEqual(set[2], kyiv);
+  assert.deepStrictEqual(map._szBox(), kyiv);
+});
+
 await ok('map buttons: below what covers the corner, zoom first when room is short', () => {
   const place = new Function(slice('// BEGIN map-buttons', '// END map-buttons') + '\nreturn _szMapButtonsPlace;')();
   // zoom ends 142 px down, Home 241, the layers 382; the locate button at 640

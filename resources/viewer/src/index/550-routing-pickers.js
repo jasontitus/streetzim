@@ -596,11 +596,12 @@
         // In drive mode, the next GPS fix re-centers at the user's
         // location; fitBounds would yank the camera out to the whole
         // route and blow up the follow-cam.
+        var fitTo = null;
         if (!driveMode.active) {
           var shown = unwrapLngs(result.coords);
           var bounds = shown.reduce(function(b, c) { return b.extend(c); },
             new maplibregl.LngLatBounds(shown[0], shown[0]));
-          map.fitBounds(bounds, { padding: 60, duration: 1000 });
+          fitTo = bounds;
         }
         // Auto-minimize when the routing panel would otherwise cover
         // most of the route — common on phones where the panel can
@@ -611,6 +612,7 @@
         // it shows again (the routing card's resume, 500).
         if (szCardHidden('routing')) foldWhenShown = true;
         else foldIfTall();
+        if (fitTo) map.fitBounds(fitTo, { padding: routePadding(), duration: 1000 });   // the panel as folded
         routeSettled('done');
       } else {
         endWithoutRoute('no-route', routeTravel === 'walk' ? szT('routing.no_walking_route', 'No walking route found')
@@ -618,6 +620,24 @@
                         : szT('routing.no_route', 'No route found'));
       }
     }
+  }
+
+  // Around a framed route: clear of the panel, across the top (a phone) or at
+  // the side, and of the layer buttons.
+  function routePadding() {
+    var pad = { top: 60, bottom: 60, left: 60, right: 60 };
+    try {
+      var m = map.getContainer().getBoundingClientRect(), r = panel.getBoundingClientRect();
+      if (r.height && r.width > m.width * 0.6) {
+        pad.top = Math.min(r.bottom - m.top + 30, m.height * 0.5);
+        pad.left = 30;
+      } else if (r.height && r.right - m.left < m.width * 0.45) {
+        pad.left = r.right - m.left + 25;
+      }
+      var c = document.getElementById('controls').getBoundingClientRect();
+      if (c.height && c.width < m.width * 0.3) pad.right = m.right - c.left + 18;
+    } catch (e) {}
+    return pad;
   }
 
   // Typeahead: wire each input to map._queryPlaces and render a dropdown.

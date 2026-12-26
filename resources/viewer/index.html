@@ -1277,6 +1277,7 @@ box-shadow: 0 1px 3px rgba(0,0,0,0.15);
 #routing-go-row {
 display: none; margin-top: 8px; gap: 6px;
 }
+#routing-panel h4 > span:last-child { flex: none; white-space: nowrap; }
 #routing-panel h4 #routing-start-top {
 display: none; margin: 0 8px 0 0; padding: 7px 16px; border: none; border-radius: 999px;
 background: #2563eb; color: #fff; font-family: var(--ui-font); font-size: 14px;
@@ -3034,6 +3035,7 @@ attributionControl: true,
 maxBounds: _szMaxBounds(config)
 });
 window.__szMap = map;
+initRoomyBounds(map, config);
 initPoiIcons(map);
 initMapTheme(map, config);
 initRtlText(map, config);
@@ -4902,7 +4904,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = 'd71095bd';
+var SZ_VIEWER_BUILD = '75fa6acc';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {
@@ -5059,6 +5061,30 @@ if (b[2] - b[0] >= 359.9) return undefined;
 var s = Math.max(b[1], -SZ_MERC_LAT), n = Math.min(b[3], SZ_MERC_LAT);
 if (!(s < n)) return undefined;
 return [[b[0], s], [b[2], n]];
+}
+function _szRoomyBounds(box, w, h) {
+if (!box || !(w > 0 && h > 0)) return box;
+function my(lat) { return Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) * 180 / Math.PI; }
+function lat(y) { return Math.atan(Math.exp(y * Math.PI / 180)) * 360 / Math.PI - 90; }
+var x0 = box[0][0], x1 = box[1][0], y0 = my(box[0][1]), y1 = my(box[1][1]);
+var per = 1.3 * Math.max((x1 - x0) / w, (y1 - y0) / h);
+var dx = per * w / 2, dy = per * h / 2, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+if (dx * 2 >= 359) return box;
+return [[cx - dx, lat(Math.max(-180, cy - dy))], [cx + dx, lat(Math.min(180, cy + dy))]];
+}
+function initRoomyBounds(map, config) {
+var box = _szMaxBounds(config), roomy = false;
+if (!box) return;
+map._szBox = function() {
+var c = map.getContainer();
+return roomy ? _szRoomyBounds(box, c.clientWidth, c.clientHeight) : box;
+};
+map._szRoomy = function(on) {
+if (roomy === !!on) return;
+roomy = !!on;
+map.setMaxBounds(map._szBox());
+};
+map.on('resize', function() { if (roomy && map.getMaxBounds()) map.setMaxBounds(map._szBox()); });
 }
 function _szClearZoom(y, h, top, bottom, zoom, maxZoom, yNorth, ySouth, margin) {
 margin = margin || 40;
@@ -10376,7 +10402,7 @@ var group = [], groupMarkers = [], groupBounds = null;
 function clearGroup() {
 groupMarkers.forEach(function (m) { m.remove(); });
 groupMarkers = [];
-if (groupBounds) { var mb = groupBounds; groupBounds = null; map.setMaxBounds(mb); }
+if (groupBounds) { var mb = groupBounds; groupBounds = null; map.setMaxBounds(map._szBox ? map._szBox() : mb); }
 }
 function showGroup() {
 clearGroup();
@@ -11706,6 +11732,7 @@ var lastRoute = null;
 var searchBoxEl = document.getElementById('search-container');
 function activate() {
 active = true;
+if (map._szRoomy) map._szRoomy(true);
 _cancelChipLoad();
 window.__streetzim_originBeingEdited = false;
 if (toggleBtn) toggleBtn.classList.add('active-control');
@@ -11754,6 +11781,7 @@ toggleMinimized();
 });
 function deactivate() {
 active = false;
+if (map._szRoomy) map._szRoomy(false);
 if (toggleBtn) toggleBtn.classList.remove('active-control');
 clearRoute();
 panel.style.display = 'none';
@@ -14056,14 +14084,16 @@ lastRoute.note = routeEndsNote(ends, false) || (originMoved && destMoved
 : destMoved ? szT('routing.dest_moved', 'Destination moved to the nearest reachable road')
 : originMoved ? szT('routing.origin_moved', 'Start moved to the nearest reachable road') : '');
 setRoutingStatus(lastRoute.note, 'done');
+var fitTo = null;
 if (!driveMode.active) {
 var shown = unwrapLngs(result.coords);
 var bounds = shown.reduce(function(b, c) { return b.extend(c); },
 new maplibregl.LngLatBounds(shown[0], shown[0]));
-map.fitBounds(bounds, { padding: 60, duration: 1000 });
+fitTo = bounds;
 }
 if (szCardHidden('routing')) foldWhenShown = true;
 else foldIfTall();
+if (fitTo) map.fitBounds(fitTo, { padding: routePadding(), duration: 1000 });
 routeSettled('done');
 } else {
 endWithoutRoute('no-route', routeTravel === 'walk' ? szT('routing.no_walking_route', 'No walking route found')
@@ -14071,6 +14101,21 @@ endWithoutRoute('no-route', routeTravel === 'walk' ? szT('routing.no_walking_rou
 : szT('routing.no_route', 'No route found'));
 }
 }
+}
+function routePadding() {
+var pad = { top: 60, bottom: 60, left: 60, right: 60 };
+try {
+var m = map.getContainer().getBoundingClientRect(), r = panel.getBoundingClientRect();
+if (r.height && r.width > m.width * 0.6) {
+pad.top = Math.min(r.bottom - m.top + 30, m.height * 0.5);
+pad.left = 30;
+} else if (r.height && r.right - m.left < m.width * 0.45) {
+pad.left = r.right - m.left + 25;
+}
+var c = document.getElementById('controls').getBoundingClientRect();
+if (c.height && c.width < m.width * 0.3) pad.right = m.right - c.left + 18;
+} catch (e) {}
+return pad;
 }
 function attachTypeahead(inputEl, resultsEl, target) {
 var timer;

@@ -256,6 +256,39 @@ function _szMaxBounds(config) {
   return [[b[0], s], [b[2], n]];
 }
 
+// While Directions is open the box is wider: the whole of it fits on the
+// screen, whatever their shapes, with a little to spare. Kept inside the box
+// itself, a tall phone shows a slice of an area wider than tall, and a route
+// across town could be neither framed nor zoomed out to. Past the box's edge
+// the map is bare. `box`: _szMaxBounds's; w, h: the canvas in px. Returns a
+// box of the same kind, or `box` itself where it would be the whole world.
+function _szRoomyBounds(box, w, h) {
+  if (!box || !(w > 0 && h > 0)) return box;
+  function my(lat) { return Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) * 180 / Math.PI; }
+  function lat(y) { return Math.atan(Math.exp(y * Math.PI / 180)) * 360 / Math.PI - 90; }
+  var x0 = box[0][0], x1 = box[1][0], y0 = my(box[0][1]), y1 = my(box[1][1]);
+  var per = 1.3 * Math.max((x1 - x0) / w, (y1 - y0) / h);     // degrees a pixel, the box in 1/1.3 of the screen
+  var dx = per * w / 2, dy = per * h / 2, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  if (dx * 2 >= 359) return box;
+  return [[cx - dx, lat(Math.max(-180, cy - dy))], [cx + dx, lat(Math.min(180, cy + dy))]];
+}
+// map._szRoomy(true / false): Directions opened / closed. map._szBox(): the
+// box as it should be now, for who let it go for a while (305).
+function initRoomyBounds(map, config) {
+  var box = _szMaxBounds(config), roomy = false;
+  if (!box) return;
+  map._szBox = function() {
+    var c = map.getContainer();
+    return roomy ? _szRoomyBounds(box, c.clientWidth, c.clientHeight) : box;
+  };
+  map._szRoomy = function(on) {
+    if (roomy === !!on) return;
+    roomy = !!on;
+    map.setMaxBounds(map._szBox());
+  };
+  map.on('resize', function() { if (roomy && map.getMaxBounds()) map.setMaxBounds(map._szBox()); });
+}
+
 // A result near the box edge cannot be flown to the middle of the free map:
 // maxBounds stops the camera at the edge, so flyTo's offset is lost and the
 // pin can end up under the find strip, the place sheet or the search box

@@ -1779,7 +1779,7 @@ function initSignSearch(map, config) {
     groupMarkers.forEach(function (m) { m.remove(); });
     groupMarkers = [];
     // the map's box back (let go for them in showGroup)
-    if (groupBounds) { var mb = groupBounds; groupBounds = null; map.setMaxBounds(mb); }
+    if (groupBounds) { var mb = groupBounds; groupBounds = null; map.setMaxBounds(map._szBox ? map._szBox() : mb); }
   }
   function showGroup() {
     clearGroup();

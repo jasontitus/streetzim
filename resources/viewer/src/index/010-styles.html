@@ -960,6 +960,8 @@
   #routing-go-row {
     display: none; margin-top: 8px; gap: 6px;
   }
+  /* Start, fold and x stay in one row beside a summary of two lines. */
+  #routing-panel h4 > span:last-child { flex: none; white-space: nowrap; }
   /* (#routing-panel h4 #id: over the header's plain-glyph button rule,
      also its touch-size rule further down) */
   #routing-panel h4 #routing-start-top {

@@ -207,6 +207,7 @@ if (!window.__szUnsupported) fetchConfig(1)
     // Exposed so module-scope helpers (e.g. openWikiArticle) can stamp the
     // current view into the URL hash before navigating away.
     window.__szMap = map;
+    initRoomyBounds(map, config);
     // POI icons are drawn on demand, the theme follows the OS scheme, and
     // the RTL plugin loads when the first RTL label appears (135-137).
     initPoiIcons(map);

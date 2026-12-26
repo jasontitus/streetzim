@@ -37,6 +37,7 @@ articles lost. The online preview opens only the project's own maps.
 - The name of the road a route follows is drawn over the route instead of under it (2026-11-24; ba720857)
 - **Maps in another language name places in it everywhere:** the Find page, its cards and "Search near", Nearby, popups, the place sheet and Directions say Genf like the label and the search box do, not Geneva (2026-12-26; 7923ee42, f3568f49)
 - Fixed: a place's popup took the cursor from a search box tapped meanwhile, the Directions panel folded away while one of its boxes was typed in, and the search bar could be scrolled off the screen (2026-11-24; ba720857)
+- Fixed: with Directions open, a phone could not zoom out to a whole route on a map wider than tall; the whole map now fits on the screen there, and a route is framed clear of the panel (2026-12-26)
 - Fixed: in Kiwix on iPhone and iPad, after Back from an article the map could start behind the status bar and Kiwix's buttons, with Directions and the search box under them (2026-12-26)
 - Fixed: on a phone the Directions panel and the navigation display covered the + and - buttons; the map's buttons now stand below them (2026-12-26)
 - Fixed: a place's popup stayed open beside the next one's, or over Directions. One is open at a time, and Directions or a new category closes it (2026-12-26)
