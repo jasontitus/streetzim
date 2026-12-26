@@ -119,8 +119,10 @@ def _plain(text: str) -> str:
 
 _DISAMBIG_RE = re.compile(
     r'class="[^"]*\b(dmbox|disambiguation)\b|'
-    r'<p\b[^>]*>\s*(?:<b>)?[^<]{0,120}(?:</b>)?\s*(?:most commonly )?(?:may |can |could )?'
-    r'(?:also )?refers? to\b|'
+    # "X refers to:" as a whole paragraph (a list follows). An article also
+    # says "The name refers to the river ...": no colon, the sentence goes on.
+    r'<p\b[^>]*>\s*(?:<b>)?[^<]{0,120}(?:</b>)?\s*(?:most commonly )?'
+    r'(?:(?:may|can|could) (?:also )?refer to(?:[^<.:]{0,80}:)?|(?:also )?refers? to:?)\s*</p>|'
     r'\bmay refer to:|'
     # Other editions' disambiguation banners (fr, de, es, it, nl, pt, pl).
     r'Cette page d.homonymie|Begriffsklärungsseite|página de desambiguación|'

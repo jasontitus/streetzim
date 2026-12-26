@@ -291,6 +291,21 @@ class ReviewRegressionTests(unittest.TestCase):
         self.assertEqual(stats["disambiguation_skipped"], 1)
         self.assertEqual(stats["failed"], 1)
 
+    def test_only_a_paragraph_that_ends_in_refers_to_is_a_disambiguation(self):
+        for html in ("<p>The name refers to the river that crosses it.</p>",
+                     "<p><b>Karoo</b> refers to the region north of the mountains.</p>",
+                     "<p>The term may also refer to the lake: it lies nearby.</p>",
+                     "<p><b>Alb</b> can refer to its people.</p><p>Other text:</p>"):
+            self.assertFalse(wa._is_disambiguation(html), html)
+        for html in ("<p><b>Roma</b> may refer to:</p>",
+                     '<p id="mwAg"><b id="mwAw">Roma</b> may refer to:</p>',
+                     "<p><b>Mercury</b> most commonly refers to:</p>",
+                     "<p><b>Union</b> can also refer to:\n</p>",
+                     "<p><b>Springfield</b> may refer to the following places:</p>",
+                     "<p><b>X</b> refers to</p><ul><li>a</li></ul>",
+                     '<div class="dmbox-body">x</div>'):
+            self.assertTrue(wa._is_disambiguation(html), html)
+
     def test_oversize_image_is_rejected_by_size_before_read(self):
         class CountingSource(FakeWikiSource):
             reads = 0
