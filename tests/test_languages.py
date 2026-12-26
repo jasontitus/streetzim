@@ -46,6 +46,24 @@ def test_localize_feature(feat, disp, native, latin):
     assert W.shown_names(f) == (disp, native, latin)
 
 
+@pytest.mark.parametrize("latin, own, n, nl", [
+    ("Zurich", "Zürich", "Zürich", None),
+    ("Krakow", "Kraków", "Kraków", None),
+    ("Unazuki Onsen (宇奈月)", "宇奈月", "宇奈月", "Unazuki Onsen (宇奈月)"),
+    ("Bern", "Bern", "Bern", None),
+])
+def test_a_place_is_called_what_its_label_says(monkeypatch, latin, own, n, nl):
+    """The tiles leave name:<lang> out where it is OSM's own name, so the
+    record's name must be that one, not the English name:latin."""
+    props = {"name:latin": latin, "name_int": own}
+    monkeypatch.setenv("STREETZIM_TILE_LANGUAGES", "de")
+    rec = E.search_record(latin, "place", props, 1.0, 2.0)
+    feat = E.localize_feature(json.loads(json.dumps(rec)), "de")
+    assert (feat["display_name"], feat.get("display_native"), feat.get("display_latin")) == (n, None, nl)
+    monkeypatch.delenv("STREETZIM_TILE_LANGUAGES")
+    assert "name_own" not in E.search_record(latin, "place", props, 1.0, 2.0)
+
+
 def test_english_builds_are_untouched(tmp_path):
     p = tmp_path / "f.jsonl"
     p.write_text(json.dumps({"name": "X", "names": {"fr": "Y"}}) + "\n")

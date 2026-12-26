@@ -149,6 +149,13 @@ def copy_schema(src_path, dst_path):
             f.write(data)
 
 
+def _own_name(props):
+    """The tile's name for the place itself ("" when it has none), as the
+    label shows it: the first of an OSM ";" list ("東九州自動車道;延岡道路")."""
+    nat = (props.get("name") or props.get("name_int") or "").strip()
+    return nat.split(";")[0].strip()
+
+
 def native_name(props, name):
     """The feature's name in its own script when the search name ``name``
     is another one (an English name:latin): OpenFreeMap tiles carry it as
@@ -157,9 +164,7 @@ def native_name(props, name):
     name once folded, one holds the other, or it is shorter than two
     characters."""
     from cloud.search_shards import norm
-    nat = (props.get("name") or props.get("name_int") or "").strip()
-    # An OSM ";" list ("東九州自動車道;延岡道路"): its first name.
-    nat = nat.split(";")[0].strip()
+    nat = _own_name(props)
     a, b = norm(nat), norm(name)
     # The same name, or one holding the other ("HOTEL ITAMI（ホテル伊丹）"):
     # nothing a search would miss, and the result line would repeat it. The
@@ -186,7 +191,10 @@ def search_record(name, feature_type, props, lat, lon):
     bucket (``--overture-places`` refines ``amenity`` POIs to Overture's
     finer category, see streetzim/addresses.py). ``osm_key`` is internal
     to the feature JSONL: the ZIM's search records are built field by
-    field and never carry it. OpenFreeMap tiles never produce it."""
+    field and never carry it. OpenFreeMap tiles never produce it.
+    ``name_own``, internal too and only where name:xx are kept:
+    the place's own name where native_name finds it too close to ``name``
+    to repeat ("Zürich" for "Zurich"); localize_feature shows it."""
     subtype = feature_subtype(props)
     rec = {"name": name, "type": feature_type, "subtype": subtype}
     cls = props.get("class", "")
@@ -195,6 +203,8 @@ def search_record(name, feature_type, props, lat, lon):
     nat = native_name(props, name)
     if nat:
         rec["name_native"] = nat
+    elif _languages() and len(own := _own_name(props)) > 1 and own != name:
+        rec["name_own"] = own
     names = {lang: props[f"name:{lang}"].strip() for lang in _languages()
              if (props.get(f"name:{lang}") or "").strip()}
     if names:
@@ -1291,12 +1301,13 @@ def localize_feature(feat, lang):
     emits records from the display fields (docs/search-records.md)."""
     from cloud.search_shards import norm
     name = feat.get("name") or ""
-    native = feat.get("name_native") or name
+    own = feat.get("name_native") or feat.get("name_own")
+    native = own or name
     disp = ((feat.get("names") or {}).get(lang) or native).strip()
     feat["display_name"] = disp
     if norm(native) != norm(disp):
         feat["display_native"] = native
-    if feat.get("name_native") and norm(name) not in (norm(disp), norm(native)):
+    if own and norm(name) not in (norm(disp), norm(native)):
         feat["display_latin"] = name
     return feat
 
