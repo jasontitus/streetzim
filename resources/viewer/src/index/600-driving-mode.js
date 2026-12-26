@@ -73,6 +73,9 @@
   //              bit 1 link); toCls / fromCls their road classes (where the
   //              road entered starts, where the one left ends). delta: how
   //              far the way bends at the junction, degrees, right positive.
+  //              Of a roundabout's turns: spin, which way round the route
+  //              goes (1 clockwise, -1 the other way, 0 not known), and
+  //              through, the bend from the road before it to the one after.
   function augmentRouteForDriving(route) {
     var coords = route.coords;
     var cumM = new Float64Array(coords.length);
@@ -122,6 +125,35 @@
         fromCls: roads[r].cls1 || 0
       });
     }
+    // Each roundabout, from the turn onto it to the turn off it: the way
+    // round it is where the route bends between the two. One passed in a
+    // single segment does not say; the route's others do (traffic keeps to
+    // one side), if there are any.
+    var round = [], all = 0;
+    function endRound(from, to, own) {
+      var sum = 0;
+      for (var i = from + 1; i < to; i++) {
+        if (cumM[i] - cumM[i - 1] >= 0.05) sum += bendAt(i);
+      }
+      if (Math.abs(sum) < 10) sum = 0;
+      all += sum;
+      own.forEach(function(t) {
+        t.spin = sum > 0 ? 1 : sum < 0 ? -1 : 0;
+        t.through = (((bendAt(from) + sum + bendAt(to) + 540) % 360) + 360) % 360 - 180;
+        round.push(t);
+      });
+    }
+    var began = roads.length && (roads[0].flags & 1) ? 0 : -1, own = [];
+    turns.forEach(function(t) {
+      if (began < 0 && !(t.flags & 1)) return;
+      if (began < 0) began = t.coordIdx;
+      own.push(t);
+      if (t.flags & 1) return;
+      endRound(began, t.coordIdx, own);
+      began = -1; own = [];
+    });
+    if (began >= 0) endRound(began, coords.length - 1, own);
+    round.forEach(function(t) { if (!t.spin) t.spin = all > 0 ? 1 : all < 0 ? -1 : 0; });
     return {
       coords: coords,
       distance: route.distance,
@@ -213,6 +245,14 @@
     if (d > 15)  return '↗';              // slight right
     if (d < -15) return '↖';              // slight left
     return '↑';                           // straight
+  }
+
+  // The arrow for an exit or an on-ramp: it leaves at a few degrees, which
+  // for an ordinary turn is straight on. Nearly none: no side is shown.
+  function rampGlyph(deltaDeg) {
+    var g = turnGlyph(deltaDeg);
+    if (g !== '↑' || Math.abs(deltaDeg) < 3) return g;
+    return deltaDeg > 0 ? '↗' : '↖';
   }
 
   var driveMode = (function() {
@@ -588,16 +628,17 @@
           streetEl.textContent = exitName
             ? szT('drive.roundabout_onto', 'take roundabout onto {road}', { road: exitName })
             : szT('drive.roundabout', 'take roundabout');
-          arrowEl.textContent = '↻';
+          arrowEl.textContent = nextTurn.spin ? (nextTurn.spin > 0 ? '↻' : '↺') : turnGlyph(nextTurn.through);
         } else if (exitingRound) {
           streetEl.textContent = name ? szT('drive.exit_onto', 'exit onto {road}', { road: name })
                                       : szT('drive.exit_roundabout', 'exit roundabout');
-          arrowEl.textContent = '↱';
+          // Off to the outside: the left where traffic goes round clockwise.
+          arrowEl.textContent = nextTurn.spin ? (nextTurn.spin > 0 ? '↰' : '↱') : turnGlyph(nextTurn.delta);
         } else if (enteringLink && (linkCue = szLinkCue(nextTurn, state.route.turns, name))) {
           // An exit or an on-ramp (a motorway or trunk on one side of the
           // link); a slip road in town takes the ordinary cue below.
           streetEl.textContent = linkCue;
-          arrowEl.textContent = '↗';
+          arrowEl.textContent = rampGlyph(nextTurn.delta);
         } else {
           streetEl.textContent = name ? szT('drive.onto', 'onto {road}', { road: name })
                                       : szT('drive.next_turn', 'next turn');

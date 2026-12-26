@@ -655,6 +655,36 @@ await ok('the turn arrow is the turn at the junction, wherever the road bends be
   // A point given twice at the junction does not turn the arrow north.
   assert.deepStrictEqual(await hudArrows([[0, [[200, 0], [0, 0]]], [0, [[0, 0], [0, -150]]]], [20]), ['↷']);
 });
+// Steps mirrored: the same road where traffic keeps to the other side.
+const mirrored = (roads) => roads.map(([f, steps, c]) => [f, steps.map(([e, n]) => [e, -n]), c]);
+await ok('the arrow for an exit or an on-ramp points to its side', async () => {
+  // East on a motorway, off it at 6 degrees to the right (or left).
+  const exit = [[0, [[500, 0]], 1], [2, [[100, -10.5], [60, -60]], 2], [0, [[0, -100]], 7]];
+  assert.deepStrictEqual(await hudArrows(exit, [100]), ['↗']);
+  assert.deepStrictEqual(await hudArrows(mirrored(exit), [100]), ['↖']);
+  // The on-ramp of a diamond interchange, a left turn off the street.
+  const on = [[0, [[300, 0]], 7], [2, [[0, 150]], 2], [0, [[-200, 100]], 1]];
+  assert.deepStrictEqual(await hudArrows(on, [100]), ['↶']);
+  assert.deepStrictEqual(await hudArrows(mirrored(on), [100]), ['↷']);
+  // Straight ahead as far as the map says: no side is made up.
+  assert.deepStrictEqual(await hudArrows([[0, [[500, 0]], 1], [2, [[100, 1]], 2], [0, [[0, -100]], 7]], [100]), ['↑']);
+});
+await ok('a roundabout is shown the way the route goes round it', async () => {
+  // East to a roundabout, round it counter-clockwise (traffic on the right)
+  // past the south side, and off to the east again.
+  const ring = [[0, [[200, 0]]], [1, [[10, -15], [15, -5], [15, 5], [10, 15]]], [0, [[200, 0]]]];
+  assert.deepStrictEqual(await hudArrows(ring, [100, 230]), ['↺', '↱']);
+  assert.deepStrictEqual(await hudArrows(mirrored(ring), [100, 230]), ['↻', '↰']);
+  // First exit, one segment on the ring: the way through, not a guess ...
+  const quick = [[0, [[200, 0]]], [1, [[10, -10]]], [0, [[0, -200]]]];
+  assert.deepStrictEqual(await hudArrows(quick, [100]), ['↷']);
+  // ... unless another roundabout of the route tells the side.
+  const both = [...quick, [1, [[-15, -10], [-5, -15], [5, -15], [15, -10]]], [0, [[0, -200]]]];
+  assert.deepStrictEqual(await hudArrows(both, [100, 300]), ['↺', '↺']);
+  // The way starts, or ends, on the ring.
+  assert.deepStrictEqual(await hudArrows([[1, [[10, -15], [15, -5], [15, 5]]], [0, [[200, 0]]]], [5]), ['↱']);
+  assert.deepStrictEqual(await hudArrows(ring.slice(0, 2), [100]), ['↺']);
+});
 await ok('Start does not lead along the old route while a new destination is routed', async () => {
   const e = boot(); await e.drawn();
   e.api.setDest(5, 5, 'C');
