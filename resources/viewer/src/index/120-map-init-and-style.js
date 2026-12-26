@@ -55,6 +55,54 @@ function _szMapLibreLocale() {
   };
 }
 
+// BEGIN map-buttons
+// The map's buttons at the top right (zoom, Home, the layers) stand below
+// the Directions panel or the navigation display where that reaches over
+// them: on a phone it covered + and -. Heights in px from the map's top:
+// `covers` the bottoms of what lies over the corner, `floor` the top of the
+// locate button. Zoom goes first; Home and the layers are hidden when there
+// is no room left for them, and with none for zoom all stay put (the panel
+// folds).
+function _szMapButtonsPlace(covers, floor, zoomBottom, homeBottom, layersBottom) {
+  var shift = Math.max.apply(null, [0].concat(covers));
+  if (!shift || shift + zoomBottom > floor) return { shift: 0, home: true, layers: true };
+  var home = shift + homeBottom <= floor;
+  return { shift: shift, home: home, layers: home && shift + layersBottom <= floor };
+}
+function _szWatchMapButtons(map) {
+  var box = map.getContainer(), root = document.documentElement;
+  var over = ['routing-panel', 'drive-hud'].map(function(id) { return document.getElementById(id); }).filter(Boolean);
+  var layers = document.getElementById('controls');
+  var corner = box.querySelector('.maplibregl-ctrl-top-right');
+  var low = box.querySelector('.maplibregl-ctrl-bottom-right .maplibregl-ctrl-group');
+  if (!corner || !layers || typeof ResizeObserver === 'undefined') return;
+  var now = 0;
+  function place() {
+    var m = box.getBoundingClientRect(), c = corner.getBoundingClientRect();
+    var top = c.top - now;                      // the corner where it stands by itself
+    function bottom(el) {                       // of a button group, from there
+      var r = el ? el.getBoundingClientRect() : null;
+      return r && r.height ? r.bottom - c.top : 0;
+    }
+    var covers = over.map(function(el) {
+      var r = el.getBoundingClientRect();
+      return r.height && r.right > c.left && r.left < c.right ? r.bottom - top : 0;
+    });
+    var lr = low ? low.getBoundingClientRect() : null;
+    var at = _szMapButtonsPlace(covers, (lr && lr.height ? lr.top : m.bottom) - top,
+                                bottom(corner.querySelector('.maplibregl-ctrl-zoom-in') && corner.querySelector('.maplibregl-ctrl-zoom-in').parentNode),
+                                bottom(corner.querySelector('.sz-home-group')), bottom(layers));
+    now = at.shift;
+    root.style.setProperty('--sz-top-cover', now + 'px');
+    root.classList.toggle('sz-no-home', !at.home);
+    root.classList.toggle('sz-no-layers', !at.layers);
+  }
+  var watch = new ResizeObserver(place);
+  // the corner too: the compass joins it when the map is turned
+  over.concat([box, corner, layers]).forEach(function(el) { watch.observe(el); });
+}
+// END map-buttons
+
 // BEGIN popup-focus
 // A MapLibre popup puts the focus on its first button when it opens and
 // again each time its content is set. The place popups fill in after they
@@ -66,11 +114,23 @@ function _szTypingInBox() {
   var a = document.activeElement;
   return !!a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || !!a.isContentEditable);
 }
+// One place's popup at a time, whatever opened it (a tapped label, a pin of
+// a search, of a category, of an app's places): opening one closes the one
+// before. Directions and a new category close it too (_szClosePopup).
+var _szPopup = { open: null, count: 0 };
+function _szClosePopup() {
+  var p = _szPopup.open;
+  _szPopup.open = null;
+  _szPopup.count++;            // one still waiting for a flight to end stays shut
+  if (p) { try { p.remove(); } catch (e) {} }
+}
 function _szQuietPopups(ml) {
   var P = ml && ml.Popup && ml.Popup.prototype;
   if (!P || typeof P.addTo !== 'function' || P.addTo._szQuiet) return;
   var addTo = P.addTo;
   P.addTo = function() {
+    if (_szPopup.open !== this) _szClosePopup();
+    _szPopup.open = this;
     // each opening (a marker's popup opens again with addTo) as asked
     if (this.options && this._szFocusAsked === undefined) this._szFocusAsked = this.options.focusAfterOpen !== false;
     if (this.options) this.options.focusAfterOpen = this._szFocusAsked && !_szTypingInBox();
@@ -312,6 +372,7 @@ if (!window.__szUnsupported) fetchConfig(1)
         document.documentElement.style.setProperty('--sz-controls-w', panel.offsetWidth + 'px');
       }).observe(panel);
     })();
+    _szWatchMapButtons(map);
 
     // Satellite layer toggle
     if (config.hasSatellite) {

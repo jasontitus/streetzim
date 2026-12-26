@@ -820,11 +820,12 @@ function placeSearchPin(map, lat, lon, name, enrich) {
     try { map.off('moveend', _searchPinOpenHandler); } catch (e) {}
     _searchPinOpenHandler = null;
   }
-  var thisMarker = searchMarker;
+  var thisMarker = searchMarker, opened = _szPopup.count;
   if (map.isMoving && map.isMoving()) {
     _searchPinOpenHandler = function() {
       _searchPinOpenHandler = null;
-      if (searchMarker === thisMarker && !thisMarker.getPopup().isOpen()) {
+      // not over another place's popup, or directions, asked for meanwhile
+      if (searchMarker === thisMarker && opened === _szPopup.count && !thisMarker.getPopup().isOpen()) {
         thisMarker.togglePopup();
       }
     };

@@ -496,11 +496,12 @@ function boot(o = {}) {
     Marker: function() { return { setLngLat() { return this; }, addTo() { return this; }, remove() {} }; },
     LngLatBounds: function(a) { this.sw = a; this.extend = (c) => { this.sw = this.sw || c; return this; }; } };
   const window = { innerHeight: 800, innerWidth: 400 };
-  const env = { els, map, geo, window, document, layers, snaps: [], routes: [], chipCancels: 0, stub: !o.real };
+  const env = { els, map, geo, window, document, layers, snaps: [], routes: [], chipCancels: 0, popupCloses: 0, stub: !o.real };
   new Function('env', 'document', 'window', 'map', 'maplibregl', 'navigator', 'location', 'localStorage', 'fetch',
     'config', 'baseUrl', 'Worker', 'console', 'setTimeout', 'setInterval',
     part('145-cards.js') + `
     function _cancelChipLoad() { env.chipCancels++; }
+    function _szClosePopup() { env.popupCloses++; }
     var SZ_LANG2 = null; function _szShownNames(r) { return [r.n]; } function szUnit() { return 'metric'; }
     function szFormatDistance(m) { return m + ' m'; } function szDuration(m) { return m + ' min'; }
     function szCoordText(a, b) { return a + ', ' + b; } function szToTrue(lon, lat) { return [lon, lat]; } function dbg() {} function describeError(e) { return '' + e; }
@@ -734,6 +735,7 @@ await ok('Directions asked for stops a category still loading, whose results wou
     assert.strictEqual(e.chipCancels, 1, how + ', the panel closed');
     ask(e);
     assert.strictEqual(e.chipCancels, 2, how + ', the panel open already');
+    assert.strictEqual(e.popupCloses, 2, how + ': the popup it was asked from');
     assert.strictEqual(e.api.panelActive, true);
   }
 });

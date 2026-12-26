@@ -183,6 +183,7 @@ function initRouting(map, config) {
 
   // The panel asked for: opened, or on top again from under another one.
   function showPanel() {
+    _szClosePopup();      // the place they were asked from
     if (!active) { activate(); return; }
     _cancelChipLoad();
     szCardOpen('routing');

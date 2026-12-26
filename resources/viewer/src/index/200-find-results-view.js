@@ -48,6 +48,7 @@ function renderFindResultsFromStash(map, stash) {
     try { map.stop(); } catch (e) {}
   }
   clearFindResults();
+  _szClosePopup();
   if (!stash) {
     var raw;
     try { raw = sessionStorage.getItem(FIND_RESULTS_STASH_KEY); }

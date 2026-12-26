@@ -1789,6 +1789,38 @@ await ok('a popup takes the cursor only as it opens, and not from a box being ty
   assert.strictEqual(calls, 1);
 });
 
+await ok('map buttons: below what covers the corner, zoom first when room is short', () => {
+  const place = new Function(slice('// BEGIN map-buttons', '// END map-buttons') + '\nreturn _szMapButtonsPlace;')();
+  // zoom ends 142 px down, Home 241, the layers 382; the locate button at 640
+  const at = (covers, floor = 640) => place(covers, floor, 142, 241, 382);
+  assert.deepStrictEqual(at([0, 0]), { shift: 0, home: true, layers: true });          // nothing over them
+  assert.deepStrictEqual(at([132, 0]), { shift: 132, home: true, layers: true });      // Directions folded
+  assert.deepStrictEqual(at([0, 109]), { shift: 109, home: true, layers: true });      // navigating
+  assert.deepStrictEqual(at([300, 0]), { shift: 300, home: true, layers: false });
+  assert.deepStrictEqual(at([460, 0]), { shift: 460, home: false, layers: false });    // unfolded, tall
+  assert.deepStrictEqual(at([560, 0]), { shift: 0, home: true, layers: true });        // no room even for zoom
+});
+
+await ok('popups: one place at a time, whatever opened it', () => {
+  const log = [];
+  class Popup {
+    constructor(name) { this.name = name; this.options = {}; }
+    addTo() { log.push('+' + this.name); return this; }
+    remove() { log.push('-' + this.name); }
+  }
+  const api = new Function('document', 'ml', slice('// BEGIN popup-focus', '// END popup-focus')
+    + '\n_szQuietPopups(ml); return { _szPopup, _szClosePopup };')({ activeElement: null }, { Popup });
+  const a = new Popup('label'), b = new Popup('pin');
+  a.addTo(); b.addTo();
+  assert.deepStrictEqual(log, ['+label', '-label', '+pin']);
+  b.addTo();                                                // the same one again: not closed by itself
+  assert.deepStrictEqual(log.slice(3), ['+pin']);
+  const before = api._szPopup.count;
+  api._szClosePopup(); api._szClosePopup();                 // Directions, twice
+  assert.deepStrictEqual(log.slice(4), ['-pin']);
+  assert.ok(api._szPopup.count > before);                   // a pin's popup waiting for its flight knows
+});
+
 // One panel at a time (sz-cards, 145-cards.js).
 await ok('panels: the one opened shows, the one under it waits, closing brings it back', () => {
   const under = new Set();                                    // <body>'s classes: whose pins are hidden

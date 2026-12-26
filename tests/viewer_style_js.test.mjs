@@ -778,13 +778,13 @@ await ok('switch: it sits in the Home group, and the layer panel clears both', (
   const body = HTML.slice(i, HTML.indexOf('\n}\n', i));
   assert.match(body, /div\.appendChild\(btn\);[\s\S]*div\.appendChild\(szThemeButton\(\)\)/);
   // Zoom/compass 10-142, Home 152-196, switch 196-240 (44 px coarse buttons), +10.
-  assert.match(HTML, /#controls \{[^}]*top: calc\(250px \+ var\(--top-inset, 0px\)\)/);
+  assert.match(HTML, /#controls \{[^}]*top: calc\(250px \+ var\(--top-inset, 0px\) \+ var\(--sz-top-cover, 0px\)\)/);
   assert.match(HTML, /\.sz-home-btn svg, \.sz-theme-btn svg \{[^}]*fill: #333/);
   // Landscape phones: Home's group is a row (Home | switch), the panel row
   // moves left of it, so the group never reaches the locate button.
   const land = HTML.slice(HTML.indexOf('@media (max-height: 500px) {\n    #controls {'));
   const rule = land.slice(0, land.indexOf('\n  }'));
-  assert.match(rule, /#controls \{ top: calc\(152px \+ var\(--top-inset, 0px\)\); right: 110px; flex-direction: row; \}/);
+  assert.match(rule, /#controls \{ top: calc\(152px \+ var\(--top-inset, 0px\) \+ var\(--sz-top-cover, 0px\)\); right: 110px; flex-direction: row; \}/);
   assert.match(rule, /\.sz-home-group \{ display: flex; flex-direction: row; \}/);
   assert.match(body, /'maplibregl-ctrl maplibregl-ctrl-group sz-home-group'/);
   assert.match(HTML, /html\.sz-dark \.sz-home-btn svg, html\.sz-dark \.sz-theme-btn svg \{ fill: #e8eaed; \}/);

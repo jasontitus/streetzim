@@ -556,6 +556,8 @@ body { position: relative; height: var(--app-height, 100%); }
 html.sz-standalone { --top-inset: env(safe-area-inset-top, 0px); --safe-bottom: env(safe-area-inset-bottom, 0px); }
 #map { position: absolute; top: 0; bottom: 0; left: 0; right: 0; width: 100%; height: 100%; }
 .maplibregl-ctrl-top-right, .maplibregl-ctrl-top-left { top: var(--top-inset, 0px); }
+.maplibregl-ctrl-top-right { top: calc(var(--top-inset, 0px) + var(--sz-top-cover, 0px)); }
+.sz-no-home .sz-home-group, .sz-no-layers #controls { visibility: hidden; }
 .maplibregl-ctrl-bottom-left { bottom: calc(max(48px, var(--sz-attrib-h, 0px) + 4px) + var(--sz-banner-h, 0px) + var(--safe-bottom, 0px)); }
 .maplibregl-ctrl-bottom-right .maplibregl-ctrl-group {
 margin-bottom: calc(min(var(--bottom-inset, 0px), 64px) + var(--sz-banner-h, 0px) + var(--safe-bottom, 0px));
@@ -637,7 +639,7 @@ max-width: min(250px, calc(100vw - 82px - var(--sz-attr-w, 71px)), calc(100vw - 
 #info .sz-recover a, #info a.sz-change { display: inline-block; line-height: 40px; padding: 0 6px; font-size: 14px; }
 }
 #controls {
-position: absolute; top: calc(250px + var(--top-inset, 0px)); right: 10px; z-index: 2;
+position: absolute; top: calc(250px + var(--top-inset, 0px) + var(--sz-top-cover, 0px)); right: 10px; z-index: 2;
 display: flex; flex-direction: column;
 background: var(--panel-bg); border-radius: var(--radius);
 box-shadow: var(--panel-shadow);
@@ -662,7 +664,7 @@ background: var(--accent-hover);
 #controls.sz-under-results { visibility: hidden; }
 #controls button + button { border-top: 1px solid var(--border); }
 @media (max-height: 500px) {
-#controls { top: calc(152px + var(--top-inset, 0px)); right: 110px; flex-direction: row; }
+#controls { top: calc(152px + var(--top-inset, 0px) + var(--sz-top-cover, 0px)); right: 110px; flex-direction: row; }
 #info { max-width: min(250px, calc(100vw - 82px - var(--sz-attr-w, 71px)), calc(100vw - 128px - var(--sz-controls-w, 0px))); }
 #controls button + button { border-top: none; border-left: 1px solid var(--border); }
 .sz-home-group { display: flex; flex-direction: row; }
@@ -2901,16 +2903,64 @@ return {
 'Popup.Close': szT('maplibre.close_popup', 'Close popup')
 };
 }
+// BEGIN map-buttons
+function _szMapButtonsPlace(covers, floor, zoomBottom, homeBottom, layersBottom) {
+var shift = Math.max.apply(null, [0].concat(covers));
+if (!shift || shift + zoomBottom > floor) return { shift: 0, home: true, layers: true };
+var home = shift + homeBottom <= floor;
+return { shift: shift, home: home, layers: home && shift + layersBottom <= floor };
+}
+function _szWatchMapButtons(map) {
+var box = map.getContainer(), root = document.documentElement;
+var over = ['routing-panel', 'drive-hud'].map(function(id) { return document.getElementById(id); }).filter(Boolean);
+var layers = document.getElementById('controls');
+var corner = box.querySelector('.maplibregl-ctrl-top-right');
+var low = box.querySelector('.maplibregl-ctrl-bottom-right .maplibregl-ctrl-group');
+if (!corner || !layers || typeof ResizeObserver === 'undefined') return;
+var now = 0;
+function place() {
+var m = box.getBoundingClientRect(), c = corner.getBoundingClientRect();
+var top = c.top - now;
+function bottom(el) {
+var r = el ? el.getBoundingClientRect() : null;
+return r && r.height ? r.bottom - c.top : 0;
+}
+var covers = over.map(function(el) {
+var r = el.getBoundingClientRect();
+return r.height && r.right > c.left && r.left < c.right ? r.bottom - top : 0;
+});
+var lr = low ? low.getBoundingClientRect() : null;
+var at = _szMapButtonsPlace(covers, (lr && lr.height ? lr.top : m.bottom) - top,
+bottom(corner.querySelector('.maplibregl-ctrl-zoom-in') && corner.querySelector('.maplibregl-ctrl-zoom-in').parentNode),
+bottom(corner.querySelector('.sz-home-group')), bottom(layers));
+now = at.shift;
+root.style.setProperty('--sz-top-cover', now + 'px');
+root.classList.toggle('sz-no-home', !at.home);
+root.classList.toggle('sz-no-layers', !at.layers);
+}
+var watch = new ResizeObserver(place);
+over.concat([box, corner, layers]).forEach(function(el) { watch.observe(el); });
+}
+// END map-buttons
 // BEGIN popup-focus
 function _szTypingInBox() {
 var a = document.activeElement;
 return !!a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || !!a.isContentEditable);
+}
+var _szPopup = { open: null, count: 0 };
+function _szClosePopup() {
+var p = _szPopup.open;
+_szPopup.open = null;
+_szPopup.count++;
+if (p) { try { p.remove(); } catch (e) {} }
 }
 function _szQuietPopups(ml) {
 var P = ml && ml.Popup && ml.Popup.prototype;
 if (!P || typeof P.addTo !== 'function' || P.addTo._szQuiet) return;
 var addTo = P.addTo;
 P.addTo = function() {
+if (_szPopup.open !== this) _szClosePopup();
+_szPopup.open = this;
 if (this.options && this._szFocusAsked === undefined) this._szFocusAsked = this.options.focusAfterOpen !== false;
 if (this.options) this.options.focusAfterOpen = this._szFocusAsked && !_szTypingInBox();
 var r = addTo.apply(this, arguments);
@@ -3053,6 +3103,7 @@ new ResizeObserver(function () {
 document.documentElement.style.setProperty('--sz-controls-w', panel.offsetWidth + 'px');
 }).observe(panel);
 })();
+_szWatchMapButtons(map);
 if (config.hasSatellite) {
 var toggleBtn = document.getElementById('layer-toggle');
 toggleBtn.style.display = 'block';
@@ -4825,7 +4876,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = '005916f6';
+var SZ_VIEWER_BUILD = '3d8da43c';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {
@@ -5322,6 +5373,7 @@ _findResultsState.fitting = false;
 try { map.stop(); } catch (e) {}
 }
 clearFindResults();
+_szClosePopup();
 if (!stash) {
 var raw;
 try { raw = sessionStorage.getItem(FIND_RESULTS_STASH_KEY); }
@@ -7924,11 +7976,11 @@ if (_searchPinOpenHandler) {
 try { map.off('moveend', _searchPinOpenHandler); } catch (e) {}
 _searchPinOpenHandler = null;
 }
-var thisMarker = searchMarker;
+var thisMarker = searchMarker, opened = _szPopup.count;
 if (map.isMoving && map.isMoving()) {
 _searchPinOpenHandler = function() {
 _searchPinOpenHandler = null;
-if (searchMarker === thisMarker && !thisMarker.getPopup().isOpen()) {
+if (searchMarker === thisMarker && opened === _szPopup.count && !thisMarker.getPopup().isOpen()) {
 thisMarker.togglePopup();
 }
 };
@@ -11638,6 +11690,7 @@ map.getCanvas().style.cursor = 'crosshair';
 loadGraph();
 }
 function showPanel() {
+_szClosePopup();
 if (!active) { activate(); return; }
 _cancelChipLoad();
 szCardOpen('routing');
