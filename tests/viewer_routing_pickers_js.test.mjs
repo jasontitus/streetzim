@@ -851,6 +851,33 @@ await ok('a re-route asked for just before navigation ends does not start after 
   e.els['drive-reroute-btn'].click(); e.els['drive-exit'].click(); await tick(5);
   assert.deepStrictEqual([e.snaps.length, e.go(), e.api.driveActive], [0, true, false]);
 });
+// The single-file graph of a plain `create_osm_zim.py --routing` build (SZRG
+// v4): one street, node 0 to node 1 and back.
+const MONO = (() => {
+  const ints = [0, 4, 2, 2, 0, 0, 1, 1, 500000, 500000, 500000, 900000, 0, 1, 2,
+    1, (50 << 24) | 44000, 0xFFFFFFFF, 0, 11, 0, (50 << 24) | 44000, 0xFFFFFFFF, 0, 11, 0, 0, 1];
+  const v = new DataView(new ArrayBuffer(ints.length * 4 + 4));
+  ints.forEach((x, i) => v.setUint32(i * 4, x >>> 0, true));
+  v.setUint32(0, 0x535A5247);
+  v.setUint8(ints.length * 4, 65);
+  return { 'routing-data/graph.bin': v.buffer };
+})();
+await ok('a map with the single-file graph offers cars only, with a worker too', async () => {
+  // A walk asked for before the graph is there is planned as a drive.
+  const fetch = graphFetch(MONO);
+  const e = boot({ real: true, fetch, Worker: class {}, config: { routingModes: ['walk', 'bike'] } });
+  assert.strictEqual(e.api.setTravelMode('walk'), true);
+  e.api.open();
+  for (let i = 0; i < 50 && !e.api.graphReady; i++) await tick(10);
+  assert.ok(e.api.graphReady);
+  assert.deepStrictEqual(e.api.travelModes, ['drive']);
+  assert.strictEqual(e.peek().travelMode, 'drive');
+  e.api.setOrigin(0.05, 0.05, 'A'); await tick();
+  e.api.setDest(0.05, 0.09, 'B'); await tick();
+  assert.strictEqual(e.api.hasRoute, true, e.status());
+  // Nothing to choose from, so no buttons for it.
+  assert.strictEqual(e.api.setTravelMode('bike'), false);
+});
 await ok('without a worker only cars are offered, and a walk asked for is a drive', async () => {
   const e = await bootReal({ config: { routingModes: ['walk', 'bike'] } });
   assert.deepStrictEqual(e.api.travelModes, ['drive']);

@@ -103,6 +103,9 @@
               geom0Sample: g0 ? g0[0] : null,
               geomLastSample: gLast ? gLast[0] : null,
             });
+            // The worker reads spatial graphs only, so this one is planned
+            // here, where there is no walking or cycling (540).
+            dropWorkerModes();
             setRoutingStatus(szT('routing.enter_both', 'Enter start and destination'), 'prompt');
           })
           .catch(function(err) {
