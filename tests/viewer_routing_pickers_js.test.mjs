@@ -655,6 +655,25 @@ await ok('the turn arrow is the turn at the junction, wherever the road bends be
   // A point given twice at the junction does not turn the arrow north.
   assert.deepStrictEqual(await hudArrows([[0, [[200, 0], [0, 0]]], [0, [[0, 0], [0, -150]]]], [20]), ['↷']);
 });
+await ok('a route across the antimeridian is followed on both sides of it', async () => {
+  // Taveuni: east over 180, positions in -180..180 as the graph has them,
+  // the road a little north and south of its line.
+  const hud = part('600-driving-mode.js');
+  const fn = (name) => new RegExp('\\n  function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}').exec(hud)[0];
+  const api = new Function('const szToTrue = (lon, lat) => [lon, lat];' + ['haversineMeters', 'bearingDeg', 'augmentRouteForDriving', 'projectOnRoute'].map(fn).join('') +
+    '\nreturn { augment: augmentRouteForDriving, project: projectOnRoute };')();
+  const coords = [];
+  for (let i = -20; i <= 20; i++) coords.push([i < 0 ? 180 + i / 1000 : -180 + i / 1000, -16.8 + (i % 2) / 5000]);
+  coords[20][0] = -179.9999;
+  const r = api.augment({ coords, distance: 4300, time: 60, roads: [] });
+  for (const i of [3, 10, 19, 20, 25, 38]) {
+    const [a, b] = [coords[i], coords[i + 1]];
+    const lon = a[0] * b[0] < 0 ? 179.99955 : (a[0] + b[0]) / 2;
+    const p = api.project(r, (a[1] + b[1]) / 4 - 16.8 / 2, lon);       // a fix some metres beside the road
+    const want = (r.cumM[i] + r.cumM[i + 1]) / 2;
+    assert.ok(Math.abs(p.distAlong - want) < 60 && p.offMeters < 12, `${i}: ${p.distAlong} for ${want}, ${p.offMeters} m off`);
+  }
+});
 // Steps mirrored: the same road where traffic keeps to the other side.
 const mirrored = (roads) => roads.map(([f, steps, c]) => [f, steps.map(([e, n]) => [e, -n]), c]);
 await ok('the arrow for an exit or an on-ramp points to its side', async () => {

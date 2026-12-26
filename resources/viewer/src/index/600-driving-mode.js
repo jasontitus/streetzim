@@ -178,12 +178,14 @@
     // faster than haversine for each candidate segment.
     var toRad = Math.PI / 180;
     var cosLat = Math.cos(lat * toRad);
-    function xy(ll) {
-      return [(ll[0] - lon) * cosLat, (ll[1] - lat)];
+    // The short way round: a route over the antimeridian steps from 180 to -180.
+    function xy(ll, ref) {
+      return [(ll[0] - ref - 360 * Math.round((ll[0] - ref) / 360)) * cosLat, (ll[1] - lat)];
     }
     for (var i = 0; i < coords.length - 1; i++) {
-      var a = xy(coords[i]);
-      var b = xy(coords[i + 1]);
+      var a = xy(coords[i], lon);
+      var b = xy(coords[i + 1], coords[i][0]);
+      b[0] += a[0];
       var px = -a[0], py = -a[1];     // vector from a to query (origin)
       var vx = b[0] - a[0], vy = b[1] - a[1];
       var len2 = vx * vx + vy * vy;
