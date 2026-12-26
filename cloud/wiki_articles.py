@@ -591,8 +591,10 @@ def clean_article_html(html: str, title: str, source_url: str,
     # Tables nest (an infobox holds its location map's table): balanced.
     h = _remove_by_class(h, "table", lambda toks: True)
     for tag in ("script", "style", "figure", "nav", "aside",
-                "ol", "math", "audio", "video"):
+                "math", "audio", "video"):
         h = re.sub(rf"<{tag}\b[^>]*>.*?</{tag}>", " ", h, flags=re.S | re.I)
+    # The list of references, not the article's own numbered lists.
+    h = _remove_by_class(h, "ol", lambda toks: bool(toks & {"references", "mw-references"}))
     h = _superscripts(h)
     # Reference/nav/edit/banner containers by class, balanced: a banner
     # nests <div>s, and cutting at its first </div> left its text behind.

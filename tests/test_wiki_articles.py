@@ -87,6 +87,13 @@ class CleanArticleTests(unittest.TestCase):
                  "<ul><li><b>a</b></li><li>b</li></ul><p>c</p>")]:
             self.assertEqual(self._body(html), want)
 
+    def test_numbered_lists_are_kept_and_reference_lists_dropped(self):
+        ol = "<ol><li>one<ol><li>inner</li></ol></li><li>two</li></ol>"
+        self.assertEqual(self._body(ol.replace("<ol>", '<ol start="1">', 1)), ol)
+        for cls in ("references", "mw-references references"):
+            self.assertEqual(self._body(
+                f'<p>x</p><ol class="{cls}"><li>cite<ol><li>n</li></ol></li><li>more</li></ol>'), "<p>x</p>")
+
     def test_reference_and_note_marks_are_still_dropped(self):
         for mark in ['<sup class="reference">[5]</sup>', '<sup class="mw-ref reference" id="cite_ref-1"><a href="#c">5</a></sup>',
                      '<sup typeof="mw:Extension/ref"><a>3</a></sup>', '<sup><a href="#n">&#91;note 1&#93;</a></sup>',
