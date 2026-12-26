@@ -34,7 +34,7 @@ import time
 import urllib.error
 import urllib.parse
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Literal, overload
 
@@ -446,6 +446,16 @@ def units_unknown(entry):
 # Q-ID -> area and elevation, for this build's load_cache_for_zim.
 _unsaved_units: dict[str, dict[str, dict]] = {}
 
+# Q-IDs whose area or elevation this build leaves out (refetch_units was not
+# answered); create_osm_zim.py says so again at the end.
+units_left_out: set[str] = set()
+
+# Seconds this process still waits, in all, for an endpoint that stopped
+# answering refetch_units, and how often one batch is asked.
+UNITS_PATIENCE = 900.0
+UNITS_TRIES = 6
+_units_waited = 0.0
+
 
 def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
     """Read the area and elevation of `entries` again, in SI units.
@@ -457,6 +467,11 @@ def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
     marked SI_UNITS, with a value or without; what was not keeps its old
     number in the cache (load_cache_for_zim leaves it out) and is asked again
     by the next build. Returns the number still to ask.
+
+    A failed batch is asked again after the others, unless the endpoint
+    refused it (an HTTPError: a 4xx is not transient). Two failures in a row
+    are taken for an outage and waited out, up to UNITS_PATIENCE seconds a
+    build: what is left out here is missing from a map that ships.
     """
     qids = [qid for qid in _validated_qids(entries) if units_unknown(entries[qid])]
     if not qids:
@@ -464,6 +479,7 @@ def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
     print(f"  Fetching the area and elevation of {len(qids)} cached Q-IDs again "
           "(cached without their unit; once per region, at "
           f"{batch_size} a second or slower)...")
+    global _units_waited
     unsaved = {}
 
     def save():
@@ -487,7 +503,9 @@ def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
     # every build from the rest.
     first = random.randrange(len(batches))
     answered = failed = 0             # batches; failed: in a row
-    for batch in batches[first:] + batches[:first]:
+    queue = deque((batch, 1) for batch in batches[first:] + batches[:first])
+    while queue:
+        batch, tries = queue.popleft()
         try:
             rows = _run_sparql(f"""
         SELECT ?item ?area ?elev WHERE {{
@@ -501,12 +519,23 @@ def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
         except Exception as e:
             print(f"    Warning: SPARQL failed for {len(batch)} Q-IDs from {batch[0]}: {e}")
             failed += 1
+            refused = isinstance(e, urllib.error.HTTPError)
+            if tries < UNITS_TRIES and not refused:
+                queue.append((batch, tries + 1))
             # Each was tried three times. An offline build (no HTTP status,
-            # and never an answer) with everything cached must not wait long.
+            # and never an answer) with everything cached must not wait long:
+            # one pause, in case it was only a timeout.
             offline = not answered and isinstance(e, TransientError) and e.status is None
-            if failed == 2 or offline or getattr(e, "stop", False):
+            patience = UNITS_PATIENCE - _units_waited
+            if getattr(e, "stop", False) or (failed >= 2 and (offline or refused or patience <= 0)):
                 print("    Warning: not fetching the rest (the endpoint does not answer)")
                 break
+            if (failed >= 2 or offline) and queue and patience > 0:
+                pause = min(30.0 * 2 ** min(max(failed - 2, 0), 4), 300.0, patience)
+                print(f"    Asking again in {pause:.0f} s", flush=True)
+                save()
+                time.sleep(pause)
+                _units_waited += pause
             continue
         answered += 1
         failed = 0
@@ -526,6 +555,8 @@ def refetch_units(entries, *, cache_dir, batch_size=200, save_every=600.0):
         if time.monotonic() - last_save >= save_every:
             save()
     save()
+    units_left_out.difference_update(qids)
+    units_left_out.update(qid for qid in qids if units_unknown(entries[qid]))
     left = sum(units_unknown(entries[qid]) for qid in qids)
     if left:
         print(f"    {left} not answered: their area and elevation are left out of the map, "

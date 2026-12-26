@@ -142,3 +142,70 @@ def test_every_preview_button_of_the_committed_site_opens_a_listed_item():
         r'href="/drive/\?zim=https://archive\.org/download/([^/"]+)/', p.read_text(encoding="utf-8"))}
     assert len(shown) > 80 and "streetzim-switzerland-de" in shown
     assert sorted(shown - gen.preview_items()) == []
+
+
+def test_only_the_proxys_own_403_is_a_refusal():
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+    answers = {"streetzim-listed": (400, b"send a Range"), "streetzim-new": (403, b"only the ZIMs of StreetZim's own items"),
+               "streetzim-blocked": (403, b"error code: 1010"), "streetzim-down": (500, b"StreetZim")}
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            code, body = answers[self.path.split("/")[1]]
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    srv = HTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        assert [i for i in answers if gen.proxy_refuses(i, url)] == ["streetzim-new"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert gen.proxy_refuses("streetzim-new", url) is False                  # nobody answers
+
+
+def test_a_map_the_deployed_proxy_refuses_gets_no_preview_yet(tmp_path, monkeypatch, capsys):
+    _site(tmp_path, monkeypatch, ["greece", "malta"])
+    monkeypatch.setattr(gen, "REGIONS", [{**REGION, "id": i} for i in ("greece", "malta")])
+    monkeypatch.setattr(gen, "LIBRARY", {})
+    monkeypatch.setattr(gen, "fetch_item_details", lambda item, **kw: {
+        "files": [{"name": f"osm-{item[10:]}-2026-10-06.zim", "size": "5000000", "md5": "0" * 32}], "metadata": {}})
+    monkeypatch.setattr(gen, "preview_proxy_url", lambda *a: "https://proxy.test")
+    monkeypatch.setattr(gen, "proxy_refuses", lambda item, proxy: item == "streetzim-malta")
+    for check, malta in ((True, False), (False, True)):
+        monkeypatch.setattr(gen, "CHECK_PROXY", check)
+        maps = gen.collect_maps({"greece": {"item_size": 1}, "malta": {"item_size": 1}}, {}, True)
+        assert {e["region"]["id"]: e["preview_ok"] for e in maps} == {"greece": True, "malta": malta}
+        assert bool(gen.LIBRARY["malta"]["preview"]) is malta
+        assert ("wrangler deploy" in capsys.readouterr().out) is check
+
+
+def test_the_changed_lists_are_committed_and_nothing_else(tmp_path, monkeypatch):
+    import subprocess
+    files = _site(tmp_path, monkeypatch, ["greece"])
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True, text=True).stdout
+    git("init", "-q")
+    git("config", "user.name", "t")
+    git("config", "user.email", "t@t")
+    other = tmp_path / "web" / "index.html"
+    other.write_text("a")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    assert gen.commit_preview_items() is False                               # nothing to commit
+    other.write_text("b")
+    git("add", "web/index.html")
+    gen.update_preview_items([_live("greece", "o@example.org"), _live("malta", "o@example.org")])
+    assert gen.commit_preview_items() is True
+    assert git("show", "--name-only", "--format=", "HEAD").split() == ["preview-proxy/items.js", "web/drive/preview-items.js"]
+    assert git("status", "--porcelain").split() == ["M", "web/index.html"]
+    git("checkout", "-q", "--detach")
+    files[0].write_text("x")
+    assert gen.commit_preview_items() is False

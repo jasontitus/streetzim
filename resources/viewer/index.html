@@ -4825,7 +4825,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = '58db9b32';
+var SZ_VIEWER_BUILD = 'a12cedf4';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {
@@ -8346,7 +8346,11 @@ var SEARCH_SHARDS = (function () {
 })();
 // END search-shards
 function streamFilterChunks(prefixes, query, accept, addrs, isStale) {
-if (!prefixes || !prefixes.length) return Promise.resolve([]);
+if (!prefixes || !prefixes.length) {
+var none = [];
+none.failed = 0;
+return Promise.resolve(none);
+}
 var qNorm = normalizeText(query || '');
 var includeAddrs = addrs || /\d/.test(qNorm);
 var matches = [];
@@ -11613,6 +11617,7 @@ var lastRoute = null;
 var searchBoxEl = document.getElementById('search-container');
 function activate() {
 active = true;
+_cancelChipLoad();
 window.__streetzim_originBeingEdited = false;
 if (toggleBtn) toggleBtn.classList.add('active-control');
 panel.style.display = 'block';
@@ -11620,6 +11625,11 @@ if (searchBoxEl) searchBoxEl.classList.add('streetzim-hidden');
 szCardOpen('routing');
 map.getCanvas().style.cursor = 'crosshair';
 loadGraph();
+}
+function showPanel() {
+if (!active) { activate(); return; }
+_cancelChipLoad();
+szCardOpen('routing');
 }
 if (toggleBtn) {
 toggleBtn.addEventListener('click', function() {
@@ -14253,8 +14263,7 @@ else if (endProblem || originSnapping || destSnapping || routeComputing) { askFo
 setRoutingStatus(why, routeIsCurrent() ? 'done' : 'failed');
 }
 function directionsTo(lat, lon, name) {
-if (!active) activate();
-else szCardOpen('routing');
+showPanel();
 prewarmRoutingCells([{ lat: lat, lon: lon }]);
 setDestFromLatLon(lat, lon, name);
 originFromDevice(false);
@@ -14964,10 +14973,7 @@ clickMode: function(mode) {
 var btn = modeBtns[mode];
 if (btn) btn.click();
 },
-open: function() {
-if (!active) activate();
-else szCardOpen('routing');
-},
+open: showPanel,
 close: function() {
 deactivate();
 },

@@ -209,12 +209,13 @@ for _k in BUILD_SCRATCH BUILD_WIKI_ZIM; do
 done
 grep -q STREETZIM_KEEP_ZIMS "$(readlink -f "$UPLOADER")" 2>/dev/null || die "$UPLOADER has no STREETZIM_KEEP_ZIMS; not starting"
 # Freeze on map-build code, not on HEAD: every upload commits a torrent
-# (web/torrents) in this checkout, and language-pack merges (ops/langpack,
+# (web/torrents) in this checkout, a new map's site deploy the online preview's
+# lists, and language-pack merges (ops/langpack,
 # tools/langpack, tests/langpack, web/build) and docs never touch a map build;
 # none of them may stall the round. `git diff A B` compares trees only (no
 # index refresh, so no index lock).
 HEAD0=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo "")
-FREEZE_IGNORE=(web/torrents ops/langpack tools/langpack tests/langpack web/build docs)
+FREEZE_IGNORE=(web/torrents web/drive/preview-items.js preview-proxy/items.js ops/langpack tools/langpack tests/langpack web/build docs)
 code_moved() {
   [ -n "$HEAD0" ] || return 1
   ! git -C "$ROOT" diff --quiet "$HEAD0" HEAD -- . "${FREEZE_IGNORE[@]/#/:(exclude)}" 2>/dev/null

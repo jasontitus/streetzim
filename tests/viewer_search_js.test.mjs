@@ -374,6 +374,17 @@ ok('a result shows the name in the map\'s second language', () => {
   assert.ok(score(Object.assign({ t: 'place' }, ATHENS), 'αθηνα') >= 0);
 });
 
+// The callers add up `failed`: undefined would make the sum NaN, which reads
+// as "nothing failed", so a lost index would be "No results found".
+{
+  const chunks = new Function('normalizeText', 'fetchChunk',
+    slice(HTML, 'function streamFilterChunks(', '\n  function getPrefixes(') + '\nreturn streamFilterChunks;')(norm, async () => null);
+  const none = await chunks([], 'x'), lost = await chunks(['aa', 'ab'], 'x');
+  ok('a search part with nothing to read counts no failure', () => {
+    assert.deepStrictEqual([none.length, none.failed, lost.failed, none.failed + lost.failed], [0, 0, 2, 2]);
+  });
+}
+
 // A tapped label is looked up by its local name (szLabelOf: the record's
 // n, nn or nl), never by a name in another language (window.
 // __streetzimLookupPlace, 300-search.js).

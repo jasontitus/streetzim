@@ -1336,7 +1336,11 @@ var SEARCH_SHARDS = (function () {
   // reading "sa"'s, up to 256 of them, beside the new search's).
   // The matches carry `failed`, the number of chunks that did not arrive.
   function streamFilterChunks(prefixes, query, accept, addrs, isStale) {
-    if (!prefixes || !prefixes.length) return Promise.resolve([]);
+    if (!prefixes || !prefixes.length) {
+      var none = [];
+      none.failed = 0;          // callers add it up
+      return Promise.resolve(none);
+    }
     var qNorm = normalizeText(query || '');
     // Skip address records unless the query contains a digit. Each
     // sa-X-Y chunk is ~94 % addresses (11.7k of 12.5k), so without

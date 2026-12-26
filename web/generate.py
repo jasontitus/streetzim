@@ -24,8 +24,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from html import escape, unescape
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1519,6 +1521,62 @@ def update_preview_items(maps):
     return items
 
 
+CHECK_PROXY = False         # set when run as a program: asks the deployed proxy
+
+
+def proxy_refuses(item, proxy):
+    """True when the deployed range proxy says `item` is not on its list. Any
+    other answer, or none, is not a refusal: an outage must not take the
+    buttons off the site. Without a Range the proxy answers by itself, 400
+    for an item it serves."""
+    req = urllib.request.Request(f"{proxy.rstrip('/')}/{item}/listed.zim", headers={"User-Agent": "streetzim-site"})
+    try:
+        with urllib.request.urlopen(req, timeout=15):
+            return False
+    except urllib.error.HTTPError as e:
+        # The proxy's own words: Cloudflare answers 403 too, to a client it blocks.
+        return e.code == 403 and b"StreetZim" in e.read(500)
+    except (OSError, ValueError):
+        return False
+
+
+def refused_previews(items):
+    """Those of `items` the deployed proxy does not serve yet: a map added to
+    preview-proxy/items.js works once both workers are deployed again."""
+    proxy = preview_proxy_url()
+    if not CHECK_PROXY or not re.match(r"https?://", proxy):
+        return set()
+    items = sorted(items)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        refused = {i for i, no in zip(items, pool.map(lambda i: proxy_refuses(i, proxy), items)) if no}
+    if refused:
+        print(f"WARNING: no Preview button for {sorted(refused)}: the deployed range proxy refuses them. Deploy both "
+              "workers (`npx wrangler deploy` in preview-proxy/ and in build-proxy/) from a checkout whose "
+              "preview-proxy/items.js lists them, then build the site again.")
+    return refused
+
+
+def commit_preview_items():
+    """Commits the two lists when a build changed them, as upload_validated.sh
+    does a map's torrent: left uncommitted they stop the next pull. Only on a
+    branch; a failure is said, and the deploy goes on."""
+    root = os.path.dirname(SCRIPT_DIR)
+    files = [os.path.relpath(f, root) for f in preview_items_files() if os.path.isfile(f)]
+
+    def git(*args):
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
+    if not files or git("symbolic-ref", "-q", "HEAD").returncode:
+        return False
+    if git("diff", "--quiet", "HEAD", "--", *files).returncode != 1:
+        return False
+    r = git("commit", "-q", "-m", "Online preview: the maps that went live", "--", *files)
+    if r.returncode:
+        print(f"WARNING: could not commit {files}: {(r.stderr or r.stdout).strip()}: commit them by hand")
+        return False
+    print(f"Committed {files}. Take the commit to main, which the workers are deployed from.")
+    return True
+
+
 def build_recipes_dir():
     """web/build/recipes/ (where ops/langpack/publish_site.sh puts recipes)."""
     return os.path.join(SCRIPT_DIR, "build", "recipes")
@@ -2255,6 +2313,7 @@ def collect_maps(archive_items, builder, preview=False):
         sys.exit(2)
     if preview:
         items = update_preview_items(out)
+        items -= refused_previews({f"streetzim-{e['region']['id']}" for e in out if e["live"]} & items)
         for e in out:
             e["preview_ok"] = f"streetzim-{e['region']['id']}" in items
             if e["live"] and not e["preview_ok"]:
@@ -2926,7 +2985,12 @@ def deploy():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--deploy", action="store_true", help="Deploy to Firebase after generating")
+    parser.add_argument("--commit-lists", action="store_true",
+                        help="commit the online preview's lists when a new map was added (--deploy does)")
     args = parser.parse_args()
+    CHECK_PROXY = True
     build_page()
+    if args.deploy or args.commit_lists:
+        commit_preview_items()
     if args.deploy:
         deploy()

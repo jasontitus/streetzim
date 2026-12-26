@@ -85,10 +85,11 @@ open web/index.html            # local preview in browser
   has no `REGIONS` entry. Push the registry change and redeploy.
   The run that first shows the map also adds its item to the online
   preview's lists (`web/drive/preview-items.js`, `preview-proxy/items.js`)
-  and says so: commit both, then redeploy both workers (`npx wrangler
-  deploy` in `preview-proxy/` and in `build-proxy/`). Until then the
-  workers answer 403 for it, so its Preview button and its languages on
-  `/build/` do not work.
+  and commits them (`--deploy` or `--commit-lists`). Take that commit to
+  main, then redeploy both workers (`npx wrangler deploy` in
+  `preview-proxy/` and in `build-proxy/`). Until then the workers answer
+  403 for it: the map has no Preview button (the build asks the proxy), and
+  its languages on `/build/` do not work. Build the site again afterwards.
 
 ## What runs where
 

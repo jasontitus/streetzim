@@ -383,13 +383,16 @@ test('a page from the cache gets its scripts from there too, though the network 
   let hung = false;
   const files = shellFiles('v1');
   delete files['/drive/viewer/maplibre-gl.css'];
-  const two = shell((path) => {
+  const mixed = () => shell((path) => {
     if (path === '/drive/viewer/') throw new TypeError('offline');
     return hung ? new Promise(() => {}) : 'v2';
   }, { [OLD]: { '/drive/viewer/maplibre-gl.css': 'v0' }, [SHELL]: files });
-  await two.get('/drive/viewer/', 'GET', 'page', true);
-  assert.equal(await (await two.get('/drive/viewer/maplibre-gl.css', 'GET', 'page')).text(), 'v2');
+  const one = mixed();
+  await one.get('/drive/viewer/', 'GET', 'page', true);
+  assert.equal(await (await one.get('/drive/viewer/maplibre-gl.css', 'GET', 'page')).text(), 'v2');
   hung = true;
+  const two = mixed();
+  await two.get('/drive/viewer/', 'GET', 'page', true);
   const late = two.get('/drive/viewer/maplibre-gl.css', 'GET', 'page');
   await new Promise((r) => setTimeout(r, 20));
   two.elapse(5000);
@@ -448,6 +451,36 @@ test('a page of a newer deploy waits for its own scripts; one of the same deploy
     await new Promise((r) => setTimeout(r, 20));
     sw2.elapse(ms);
     assert.equal(await (await within(3000, late)).text(), 'v1', `${how} ${ms}`);
+  }
+});
+
+test('an offline viewer of new and old files is made whole by the next visit', async () => {
+  const files = shellFiles('old');
+  delete files['/drive/viewer/maplibre-gl-legacy.js'];   // from before that file: no whole viewer to keep
+  let up = true, failing = /maplibre-gl\.js/;
+  const sw = shell((path) => { if (!up || (failing && failing.test(path))) throw new TypeError('network'); return 'new'; }, { [OLD]: files });
+  await sw.install();
+  await sw.activate();
+  failing = null;
+  for (const path of VIEWER) await (await sw.get(path)).text();
+  await Promise.all(sw.waits);
+  up = false;
+  assert.deepEqual(await viewerOffline(sw), ['new']);
+});
+
+test('an install that got no viewer file leaves the old ones alone, though not all are there', async () => {
+  for (const arrives of ['/drive/viewer/', '/drive/viewer/maplibre-gl.js']) {
+    const files = shellFiles('old');
+    delete files['/drive/viewer/maplibre-gl-legacy.js'];
+    let net = () => false;
+    const sw = shell((path) => { if (!net(path)) throw new TypeError('network'); return 'new'; }, { [OLD]: files });
+    await sw.install();
+    await sw.activate();
+    net = (path) => path === arrives;                    // a visit cut short
+    await (await sw.get(arrives)).text();
+    await Promise.all(sw.waits);
+    net = () => false;
+    assert.deepEqual((await viewerOffline(sw)).filter(Boolean), ['old'], arrives);
   }
 });
 

@@ -174,7 +174,7 @@ def deploy(preview: str | None, prod: str, lock: str, firebase: str) -> bool:
     with open(lock, "a") as fh:
         say(f"deploy: waiting for the site-deploy lock {lock}")
         fcntl.flock(fh, fcntl.LOCK_EX)
-        r = subprocess.run([sys.executable, os.path.join(prod, "web", "generate.py")], cwd=prod)
+        r = subprocess.run([sys.executable, os.path.join(prod, "web", "generate.py"), "--commit-lists"], cwd=prod)
         if r.returncode == 0:
             r = subprocess.run([firebase, "deploy", "--only", "hosting", "--project", "streetzim"], cwd=prod)
         ok &= r.returncode == 0

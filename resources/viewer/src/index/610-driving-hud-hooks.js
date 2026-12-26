@@ -39,11 +39,8 @@
     /// Open the routing panel programmatically. Used by the search pin
     /// "Directions" popup and places.html's "Directions" CTA — both
     /// entry points now that the Route button is gone from the right
-    /// rail. No-op when already open.
-    open: function() {
-      if (!active) activate();
-      else szCardOpen('routing');    // open under another panel: on top again
-    },
+    /// rail. Open under another panel, it comes back on top.
+    open: showPanel,
     /// Close the routing panel + clear route state. Mirrors the panel's
     /// `×` button.
     close: function() {

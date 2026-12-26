@@ -2143,6 +2143,10 @@ def _print_summary(*, bbox, name, output_path, stats, total_tile_count):
     print(f"  Size: {os.path.getsize(output_path) / (1024 * 1024):.1f} MB")
     print(f"  Tiles: {total_tile_count}")
     print(f"  Area: {name}")
+    from wikidata_cache import units_left_out
+    if units_left_out:
+        print(f"  WARNING: {len(units_left_out)} places have no area or elevation in this map: Wikidata "
+              "did not answer. Build it again before publishing it.")
     print()
     print("To use:")
     print("  1. Transfer the .zim file to your device")

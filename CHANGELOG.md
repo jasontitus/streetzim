@@ -27,6 +27,7 @@ say why, and driving, search and the category cards hold up on slow links, by
 keyboard and with a screen reader.
 
 ### Viewer
+- Directions stays on screen when a category tapped before it finishes loading (2026-12-26)
 - The category cards keep the keyboard's focus with the current card: the arrows, Tab and Enter agree on which it is, Tab stays inside an open place sheet, and closing it goes back to the card. Screen readers hear the card's name, which search result is chosen, and that a search is still loading (2026-12-23)
 - Fixed: words typed before the search index had arrived were never searched for; an index that did not answer looked like "no results", and Enter now asks for it again (2026-12-23)
 - Fixed: a category still loading could open its cards over a search result picked meanwhile; narrowing a category (its second row of chips) moved the map though its results were in view (2026-12-23)

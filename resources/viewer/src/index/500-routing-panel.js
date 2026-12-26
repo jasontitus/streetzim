@@ -171,6 +171,7 @@ function initRouting(map, config) {
 
   function activate() {
     active = true;
+    _cancelChipLoad();    // its results would open over the panel
     window.__streetzim_originBeingEdited = false;   // nothing is typed in a panel just opened
     if (toggleBtn) toggleBtn.classList.add('active-control');
     panel.style.display = 'block';
@@ -178,6 +179,13 @@ function initRouting(map, config) {
     szCardOpen('routing');
     map.getCanvas().style.cursor = 'crosshair';
     loadGraph();
+  }
+
+  // The panel asked for: opened, or on top again from under another one.
+  function showPanel() {
+    if (!active) { activate(); return; }
+    _cancelChipLoad();
+    szCardOpen('routing');
   }
 
   // Toggle routing mode — only wired if the legacy Route button is in

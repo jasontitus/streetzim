@@ -7,6 +7,16 @@ import pytest
 import wikidata_cache as wc
 
 
+@pytest.fixture(autouse=True)
+def waits(monkeypatch):
+    """The pauses refetch_units makes, without making them."""
+    made = []
+    monkeypatch.setattr(wc.time, "sleep", made.append)
+    monkeypatch.setattr(wc, "_units_waited", 0.0)
+    monkeypatch.setattr(wc, "units_left_out", set())
+    return made
+
+
 def test_malformed_osm_id_does_not_drop_neighboring_valid_facts(monkeypatch):
     valid = [f"Q{number}" for number in range(100, 140)]
     malformed = "Q17287873;Q17287878"  # Observed in the Netherlands PBF.
@@ -116,7 +126,7 @@ def test_facts_cached_without_their_unit_are_fetched_again_once(monkeypatch, tmp
     assert len(asked) == 1
 
 
-def test_an_offline_build_keeps_its_cache_and_shows_no_unknown_unit(monkeypatch, tmp_path):
+def test_an_offline_build_keeps_its_cache_and_shows_no_unknown_unit(monkeypatch, tmp_path, waits):
     """A wrong number that looks right is worse than none; the cache keeps it,
     so that the next build asks again."""
     entries = {f"Q{n}": {**OLD, "qid": f"Q{n}"} for n in range(1000, 1999)}
@@ -129,7 +139,7 @@ def test_an_offline_build_keeps_its_cache_and_shows_no_unknown_unit(monkeypatch,
         raise wc.TransientError("URLError: no route to host")
     monkeypatch.setattr(wc, "_run_sparql", offline)
     wc.build_cache(pbf_path="x", cache_dir=tmp_path)
-    assert len(tries) == 1                       # not once per batch
+    assert (len(tries), waits) == (2, [30.0])    # once more, not once per batch
     assert wc.load_cache(tmp_path) == entries
     zim = wc.load_cache_for_zim(tmp_path, qids=["Q1000"])
     assert zim == {"Q1000": {"l": "Park", "x": "A park."}}
@@ -253,3 +263,92 @@ def test_each_incremental_save_writes_only_what_is_new(monkeypatch, tmp_path):
     assert saves == [[q for q in qids[:10] if q != "Q15"], qids[10:20]]
     assert set(got) == set(qids) - {"Q15"}
     assert set(wc.load_cache(tmp_path, qids=qids)) == set(qids[:20]) - {"Q15"}
+
+
+def _units_cache(tmp_path, count):
+    entries = {f"Q{n}": {**OLD, "qid": f"Q{n}"} for n in range(100, 100 + count)}
+    wc.save_cache(tmp_path, entries)
+    return lambda: wc.refetch_units(wc.load_cache(tmp_path), cache_dir=tmp_path, batch_size=10)
+
+
+def _answers(query):
+    return [_row(q, area="2000000") for q in re.findall(r"wd:(Q[0-9]+)", query)]
+
+
+@pytest.mark.parametrize("error", [("HTTP 502", 502), ("timed out", None)])
+@pytest.mark.parametrize("fails", [{1}, {3, 4}, {3, 4, 5, 6}])
+def test_a_short_outage_leaves_nothing_out_of_the_map(monkeypatch, tmp_path, waits, fails, error):
+    refetch, calls = _units_cache(tmp_path, 100), []
+
+    def endpoint(query, **kw):
+        calls.append(query)
+        if len(calls) in fails:
+            raise wc.TransientError(*error)
+        return _answers(query)
+    monkeypatch.setattr(wc, "_run_sparql", endpoint)
+    assert refetch() == 0
+    assert len(calls) == 10 + len(fails) and wc.units_left_out == set()
+    assert len(waits) == (len(fails) - 1 or int(error[1] is None))
+
+
+def test_a_long_outage_ends_the_wait_and_is_told_at_the_end(monkeypatch, tmp_path, waits):
+    refetch, calls = _units_cache(tmp_path, 1000), []
+
+    def endpoint(query, **kw):
+        calls.append(query)
+        if len(calls) > 1:
+            raise wc.TransientError("HTTP 502", 502)
+        return _answers(query)
+    monkeypatch.setattr(wc, "_run_sparql", endpoint)
+    assert refetch() == 990
+    assert sum(waits) == wc.UNITS_PATIENCE and len(wc.units_left_out) == 990
+    before = len(calls)
+    assert refetch() == 990                         # the same build's second look does not wait again
+    assert sum(waits) == wc.UNITS_PATIENCE and len(calls) == before + 2
+
+
+def test_an_offline_build_makes_one_pause(monkeypatch, tmp_path, waits):
+    refetch, calls = _units_cache(tmp_path, 1000), []
+
+    def endpoint(query, **kw):
+        calls.append(query)
+        raise wc.TransientError("connection refused")
+    monkeypatch.setattr(wc, "_run_sparql", endpoint)
+    assert refetch() == 1000
+    assert (len(calls), waits) == (2, [30.0])
+
+
+@pytest.mark.parametrize("status", [400, 403])
+def test_a_refusal_is_not_waited_out(monkeypatch, tmp_path, waits, status):
+    """As get_json raises it: the HTTPError itself."""
+    refetch, calls = _units_cache(tmp_path, 1000), []
+
+    def endpoint(query, **kw):
+        calls.append(query)
+        raise urllib.error.HTTPError("https://example.test", status, "no", {}, None)
+    monkeypatch.setattr(wc, "_run_sparql", endpoint)
+    assert refetch() == 1000
+    assert (len(calls), waits) == (2, [])
+
+
+@pytest.mark.parametrize("count,down", [(5, 200), (20, 400)])
+def test_a_small_map_waits_an_outage_out_too(monkeypatch, tmp_path, waits, count, down):
+    refetch = _units_cache(tmp_path, count)
+
+    def endpoint(query, **kw):
+        if sum(waits) < down:
+            raise wc.TransientError("HTTP 502", 502)
+        return _answers(query)
+    monkeypatch.setattr(wc, "_run_sparql", endpoint)
+    assert refetch() == 0
+
+
+def test_a_refused_client_stops_at_once(monkeypatch, tmp_path, waits):
+    refetch, calls = _units_cache(tmp_path, 1000), []
+
+    def endpoint(query, **kw):
+        calls.append(query)
+        raise wc.TransientError("HTTP 403", 403, stop=True)
+    monkeypatch.setattr(wc, "_run_sparql", endpoint)
+    assert refetch() == 1000
+    assert (len(calls), waits) == (1, [])

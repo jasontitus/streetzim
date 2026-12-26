@@ -271,6 +271,16 @@ async function shellMatch(url, only) {
   return null;
 }
 
+// Which of these caches is the first to hold all of the viewer's files; -1:
+// none does.
+async function wholeViewer(stores) {
+  for (let i = 0; i < stores.length; i++) {
+    const hits = await Promise.all(VIEWER_URLS.map((url) => stores[i].match(url)));
+    if (hits.every(Boolean)) return i;
+  }
+  return -1;
+}
+
 // Store what an install fetched ({ url, fresh }, without `fresh` where that
 // failed). `stores`: the new generation's cache, then the earlier ones,
 // newest first. With the storage full the earlier ones give way: first the
@@ -303,11 +313,7 @@ async function storeShell(stores, files) {
     if (f.fresh && !viewer.includes(f) && await put(f)) await keep([f.url]);
   }
   // The viewer's files: all of them, or none where some cache has them all.
-  let whole = -1;
-  for (let i = 0; i < stores.length && whole < 0; i++) {
-    const hits = await Promise.all(VIEWER_URLS.map((url) => stores[i].match(url)));
-    if (hits.every(Boolean)) whole = i;
-  }
+  const whole = await wholeViewer(stores);
   let ok = viewer.every((f) => f.fresh);
   for (const f of viewer) {
     if (!ok && whole >= 0) break;
@@ -1029,6 +1035,15 @@ function pinPage(id, name) {
   if (cachedPages.size > 50) cachedPages.delete(cachedPages.keys().next().value);
 }
 
+async function keptViewerFile(key) {
+  const stores = await Promise.all((await shellCaches()).map((n) => caches.open(n)));
+  if (await stores[0].match(key) || await wholeViewer(stores) >= 0) return true;
+  // Nothing of this generation yet: the old files, though not all, are of
+  // one deploy.
+  const ours = await Promise.all(VIEWER_URLS.map((url) => stores[0].match(url)));
+  return !ours.some(Boolean) && !!(await shellMatch(key));
+}
+
 function shellResponse(event, missing) {
   const req = event.request;
   let hit = null;
@@ -1046,14 +1061,16 @@ function shellResponse(event, missing) {
   // Keep the SW alive until the cache write lands, and never let a failed
   // put surface as an unhandled rejection. Registered now, not when the
   // answer arrives: by then the cached copy may have settled the event,
-  // and an engine refuses waitUntil on a settled one. A viewer file that
-  // some cache has is left to the next install: this one may be of another
-  // deploy than its neighbours.
+  // and an engine refuses waitUntil on a settled one. A viewer file is left
+  // to the next install where this generation has it, or an earlier cache
+  // has the whole viewer, or all there is: this one may be of another deploy
+  // than its neighbours. Else the offline viewer is new files beside old ones
+  // (an install that lost one, with no whole set to keep), and this repairs it.
   const stored = net.then(async (res) => {
     overdueAt = -Infinity;
     if (!res || !res.ok || req.method !== 'GET') return undefined;
     const key = shellKey(req.url), copy = res.clone();
-    if (VIEWER_URLS.some((url) => shellKey(url) === key) && await shellMatch(key)) {
+    if (VIEWER_URLS.some((url) => shellKey(url) === key) && await keptViewerFile(key)) {
       // Or it is all kept for nobody. Not awaited: it settles only when
       // the page's half is cancelled too.
       if (copy.body) copy.body.cancel().catch(() => {});

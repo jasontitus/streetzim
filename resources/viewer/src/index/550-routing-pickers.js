@@ -995,8 +995,7 @@
   // (streetzimRouting.directionsTo): the panel, the destination, and the
   // start from the device.
   function directionsTo(lat, lon, name) {
-    if (!active) activate();
-    else szCardOpen('routing');
+    showPanel();
     // The worker fetches the destination's cell while the start is looked up.
     prewarmRoutingCells([{ lat: lat, lon: lon }]);
     setDestFromLatLon(lat, lon, name);

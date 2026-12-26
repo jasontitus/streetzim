@@ -530,7 +530,7 @@ live_all() {  # [new]
     if [ -n "${QUEUE_LIVE_BUILD:-}" ]; then
       (cd "$PROD_REPO" && timeout 1800 bash -c "$QUEUE_LIVE_BUILD") >> "$LOG" 2>&1 9>&- || why=build
     else
-      (cd "$PROD_REPO" && timeout 1800 "$PY" web/generate.py) >> "$LOG" 2>&1 9>&- || why=build
+      (cd "$PROD_REPO" && timeout 1800 "$PY" web/generate.py --commit-lists) >> "$LOG" 2>&1 9>&- || why=build
     fi
     # (with the publishes, under the hour upload_validated.sh waits for the lock)
     [ -n "$why" ] || (cd "$PROD_REPO" && timeout 1500 "$FIREBASE" deploy --only hosting) >> "$LOG" 2>&1 9>&- || why=deploy

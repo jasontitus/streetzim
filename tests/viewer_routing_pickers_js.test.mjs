@@ -496,10 +496,11 @@ function boot(o = {}) {
     Marker: function() { return { setLngLat() { return this; }, addTo() { return this; }, remove() {} }; },
     LngLatBounds: function(a) { this.sw = a; this.extend = (c) => { this.sw = this.sw || c; return this; }; } };
   const window = { innerHeight: 800, innerWidth: 400 };
-  const env = { els, map, geo, window, document, layers, snaps: [], routes: [], stub: !o.real };
+  const env = { els, map, geo, window, document, layers, snaps: [], routes: [], chipCancels: 0, stub: !o.real };
   new Function('env', 'document', 'window', 'map', 'maplibregl', 'navigator', 'location', 'localStorage', 'fetch',
     'config', 'baseUrl', 'Worker', 'console', 'setTimeout', 'setInterval',
     part('145-cards.js') + `
+    function _cancelChipLoad() { env.chipCancels++; }
     var SZ_LANG2 = null; function _szShownNames(r) { return [r.n]; } function szUnit() { return 'metric'; }
     function szFormatDistance(m) { return m + ' m'; } function szDuration(m) { return m + ' min'; }
     function szCoordText(a, b) { return a + ', ' + b; } function szToTrue(lon, lat) { return [lon, lat]; } function dbg() {} function describeError(e) { return '' + e; }
@@ -724,6 +725,17 @@ await ok('a route stopped by opening a field is planned again when the field is 
   e.els['routing-dest-input'].focus(); await tick();
   e.els['routing-dest-input'].blur(); await tick();
   assert.strictEqual(e.routes.length, 2);
+});
+await ok('Directions asked for stops a category still loading, whose results would cover the panel', async () => {
+  for (const [how, ask] of Object.entries({ open: (e) => e.api.open(), directionsTo: (e) => e.api.directionsTo(2, 2, 'D') })) {
+    const e = boot();
+    assert.strictEqual(e.chipCancels, 0, how);
+    ask(e);
+    assert.strictEqual(e.chipCancels, 1, how + ', the panel closed');
+    ask(e);
+    assert.strictEqual(e.chipCancels, 2, how + ', the panel open already');
+    assert.strictEqual(e.api.panelActive, true);
+  }
 });
 await ok('directionsTo: a late fix does not replace a start chosen since', async () => {
   const chosen = {

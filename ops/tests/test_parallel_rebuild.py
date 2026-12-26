@@ -254,7 +254,8 @@ def _git(root: Path, *args: str) -> None:
 
 FREEZE_IGNORED = {"torrent": "web/torrents/a.torrent", "langpack ops": "ops/langpack/q.sh",
                   "langpack tools": "tools/langpack/p.py", "langpack tests": "tests/langpack/t.py",
-                  "build page": "web/build/index.html", "docs": "docs/x.md"}
+                  "build page": "web/build/index.html", "preview list": "web/drive/preview-items.js",
+                  "proxy list": "preview-proxy/items.js", "docs": "docs/x.md"}
 
 
 @pytest.mark.parametrize("what", [*FREEZE_IGNORED, "code", "code beside docs", "web viewer"])
