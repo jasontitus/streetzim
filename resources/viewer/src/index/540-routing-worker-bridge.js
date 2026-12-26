@@ -354,7 +354,10 @@
     // The main-thread engine is the old-ZIM fallback and routes cars
     // only: never show its car route as a walking or cycling one.
     if (travel !== 'drive') {
-      if (__routingWorkerReady) dropWorkerModes();   // null: the script is asked for again
+      // Not while the worker is alive (one piece of the graph did not
+      // arrive: this route failed, the next can work), nor when its script is
+      // asked for again (__routingWorkerReady is null).
+      if (__routingWorkerReady && !__routingWorker) dropWorkerModes();
       throw new Error(travel + ' routing needs the routing worker');
     }
     return findRouteMainThread(startNode, endNode, picks);

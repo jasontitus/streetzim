@@ -4825,7 +4825,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = 'd26560f3';
+var SZ_VIEWER_BUILD = '300742c2';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {
@@ -13270,7 +13270,7 @@ console.warn('[streetzim] routing on main thread (worker not ready)');
 }
 }
 if (travel !== 'drive') {
-if (__routingWorkerReady) dropWorkerModes();
+if (__routingWorkerReady && !__routingWorker) dropWorkerModes();
 throw new Error(travel + ' routing needs the routing worker');
 }
 return findRouteMainThread(startNode, endNode, picks);

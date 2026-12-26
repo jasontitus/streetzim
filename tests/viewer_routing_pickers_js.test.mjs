@@ -1490,6 +1490,27 @@ await ok('a worker that crashed under a walk: the next route without it is a dri
   await e.fn.findRoute(0, 1, 'walk').catch(() => {});
   assert.deepStrictEqual([e.api.travelModes, e.api.travelMode], [['drive'], 'drive']);
 });
+await ok('a walk whose graph did not all arrive fails, and can be asked for again', async () => {
+  const fetch = withWorker(), Real = realWorker(fetch);
+  let lost = true;
+  class W extends Real {
+    constructor() {
+      super();
+      const post = this.postMessage, on = [], add = this.addEventListener;
+      this.addEventListener = (t, f) => { if (t === 'message') on.push(f); add(t, f); };
+      this.postMessage = (m) => (m.cmd === 'route' && lost
+        ? setTimeout(() => on.slice().forEach((f) => f({ data: { type: 'route-done', id: m.id, ok: false, error: 'cell HTTP 503' } })), 0)
+        : post(m));
+    }
+  }
+  const e = await bootReal({ fetch, Worker: W, config: { routingModes: ['walk'] } });
+  e.api.setTravelMode('walk');
+  e.api.setOrigin(0.05, 0.05, 'O'); await tick(60); e.api.setDest(0.05, 0.09, 'D'); await tick(80);
+  assert.deepStrictEqual([e.status(), e.api.travelMode, e.api.travelModes], ['Routing failed', 'walk', ['drive', 'walk']]);
+  lost = false;
+  e.api.setDest(0.05, 0.09, 'D'); await tick(80);
+  assert.deepStrictEqual([e.status(), e.api.travelMode, e.go()], ['', 'walk', true]);
+});
 await ok('main thread: a route stopped goes no further, and frees the cells unless a newer one uses them', async () => {
   const keep = setInterval(() => {}, 20);                   // the page's timers hold no process
   try {
