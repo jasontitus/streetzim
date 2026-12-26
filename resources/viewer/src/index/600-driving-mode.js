@@ -71,7 +71,8 @@
   //              for each road-name-or-flags change. flags = road you're
   //              entering, fromFlags = road you're leaving (bit 0 roundabout,
   //              bit 1 link); toCls / fromCls their road classes (where the
-  //              road entered starts, where the one left ends).
+  //              road entered starts, where the one left ends). delta: how
+  //              far the way bends at the junction, degrees, right positive.
   function augmentRouteForDriving(route) {
     var coords = route.coords;
     var cumM = new Float64Array(coords.length);
@@ -81,6 +82,18 @@
         coords[i - 1][1], coords[i - 1][0],
         coords[i][1],     coords[i][0]
       );
+    }
+    // The bend at coords[i], -180..180: from the segment that ends there to
+    // the one that starts there (points on the same spot passed over), 0
+    // without either.
+    function bendAt(i) {
+      var a = i, b = i;
+      while (a > 0 && cumM[i] - cumM[a] < 0.05) a--;
+      while (b < coords.length - 1 && cumM[b] - cumM[i] < 0.05) b++;
+      if (cumM[a] === cumM[i] || cumM[b] === cumM[i]) return 0;
+      var into = bearingDeg(coords[a][1], coords[a][0], coords[i][1], coords[i][0]);
+      var out = bearingDeg(coords[i][1], coords[i][0], coords[b][1], coords[b][0]);
+      return ((out - into + 540) % 360) - 180;
     }
     // Map road boundaries (by metric distance) to coord indices.
     // roads[].distM is the length of each named stretch, a sum of edge
@@ -101,6 +114,7 @@
       turns.push({
         distM: running,
         coordIdx: ci,
+        delta: bendAt(ci),
         nameIdx: roads[r + 1].nameIdx,
         flags: roads[r + 1].flags || 0,
         fromFlags: roads[r].flags || 0,
@@ -187,8 +201,9 @@
     }
   }
 
-  // Pick a turn arrow glyph from the bearing delta between the
-  // current tangent and the tangent just after the turn.
+  // Pick a turn arrow glyph from the bend at the turn: the bearing just
+  // after it less the one just before it (not the bearing where the reader
+  // is now: the road may bend on the way there).
   function turnGlyph(deltaDeg) {
     // Normalize to [-180, 180]
     var d = ((deltaDeg + 540) % 360) - 180;
@@ -586,13 +601,7 @@
         } else {
           streetEl.textContent = name ? szT('drive.onto', 'onto {road}', { road: name })
                                       : szT('drive.next_turn', 'next turn');
-          // Tangent just after the turn → rotate arrow relative to current bearing
-          var nextCi = Math.min(nextTurn.coordIdx + 1, state.route.coords.length - 1);
-          var nextTangent = bearingDeg(
-            state.route.coords[nextTurn.coordIdx][1], state.route.coords[nextTurn.coordIdx][0],
-            state.route.coords[nextCi][1],           state.route.coords[nextCi][0]
-          );
-          arrowEl.textContent = turnGlyph(nextTangent - proj.bearing);
+          arrowEl.textContent = turnGlyph(nextTurn.delta);
         }
       } else {
         // No more turns — you're on the final leg

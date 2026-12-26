@@ -748,7 +748,7 @@ function hudCode() {
     const m = new RegExp('\\n  function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}').exec(src);
     assert.ok(m, name); return m[0];
   };
-  return ['haversineMeters', 'augmentRouteForDriving', 'szLinkKind', 'szLinkCue'].map(take).join('\n');
+  return ['haversineMeters', 'bearingDeg', 'augmentRouteForDriving', 'szLinkKind', 'szLinkCue'].map(take).join('\n');
 }
 // roads: [name, flags, cls0, cls1, distM]; coords along a meridian, 1 m apart.
 function syntheticRoute(roads) {

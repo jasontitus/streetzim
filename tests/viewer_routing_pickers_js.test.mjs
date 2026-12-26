@@ -611,6 +611,50 @@ await ok('no route to the new destination: the old one, and its Start, go', asyn
     assert.strictEqual(e.api.driveActive, false, how);
   }
 });
+// A route from steps [metres east, metres north] near the equator, roads as
+// [flags, steps, class]; the arrow the HUD shows once the reader is `at`
+// metres along it.
+function stepsRoute(roads) {
+  const m = 6371000 * Math.PI / 180;
+  let x = 0, y = 0;
+  const coords = [[0, 0]];
+  const out = roads.map(([flags, steps, cls = 11], i) => {
+    let distM = 0;
+    for (const [e, n] of steps) {
+      x += e; y += n; coords.push([x / m, y / m]);
+      distM += Math.round(Math.hypot(e, n) * 10) / 10;
+    }
+    return { nameIdx: i, flags, cls0: cls, cls1: cls, distM };
+  });
+  return { coords, distance: out.reduce((t, r) => t + r.distM, 0), time: 60, roads: out };
+}
+async function hudArrows(roads, ats) {
+  const e = boot(), route = stepsRoute(roads), m = 6371000 * Math.PI / 180;
+  e.api.open();
+  e.api.setOrigin(0, 0, 'A'); e.snaps.shift().res(1); await tick();
+  e.api.setDest(0, 1, 'B'); e.snaps.shift().res(2); await tick();
+  e.routes.shift().res(route); await tick();
+  e.els['routing-drive'].click();
+  assert.strictEqual(e.api.driveActive, true);
+  return ats.map((at) => {
+    let i = 1, left = at;
+    const len = (k) => Math.hypot(route.coords[k][0] - route.coords[k - 1][0], route.coords[k][1] - route.coords[k - 1][1]) * m;
+    while (left > len(i)) left -= len(i++);
+    const f = left / len(i), [a, b] = [route.coords[i - 1], route.coords[i]];
+    e.geo.watch({ coords: { latitude: a[1] + f * (b[1] - a[1]), longitude: a[0] + f * (b[0] - a[0]), speed: null, heading: null } });
+    return e.els['drive-arrow'].textContent;
+  });
+}
+await ok('the turn arrow is the turn at the junction, wherever the road bends before it', async () => {
+  // East, a left bend on the same street, then right at the junction.
+  const bend = [[0, [[200, 0], [0, 200]]], [0, [[150, 0], [0, 50]]]];
+  assert.deepStrictEqual(await hudArrows(bend, [20, 150, 250, 390]), ['↷', '↷', '↷', '↷']);
+  // A right bend, then left; a right bend, then straight on.
+  assert.deepStrictEqual(await hudArrows([[0, [[200, 0], [0, -200]]], [0, [[150, 0]]]], [20, 390]), ['↶', '↶']);
+  assert.deepStrictEqual(await hudArrows([[0, [[200, 0], [0, -200]]], [0, [[0, -150]]]], [20, 390]), ['↑', '↑']);
+  // A point given twice at the junction does not turn the arrow north.
+  assert.deepStrictEqual(await hudArrows([[0, [[200, 0], [0, 0]]], [0, [[0, 0], [0, -150]]]], [20]), ['↷']);
+});
 await ok('Start does not lead along the old route while a new destination is routed', async () => {
   const e = boot(); await e.drawn();
   e.api.setDest(5, 5, 'C');
