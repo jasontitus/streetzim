@@ -58,8 +58,10 @@ LOCK=/storage/streetzim/.retrofit-upload.lock
 OV=9611; KW=9612
 
 log(){ echo "[$(TZ=America/Los_Angeles date '+%Y-%m-%d %H:%M:%S %Z')] $*" | tee -a "$LOG"; }
-row(){ printf "%s\t%s\t%s\t%s\n" "$1" "$2" "$3" "$(date -Iseconds)" >> "$DONE"; }
-[ -f "$DONE" ] || printf "id\tstatus\tzim\tfinished\n" > "$DONE"
+# A row names the viewer it is about (its code, SZ_VIEWER_BUILD): a region
+# shipped by an earlier rollout still needs this one.
+row(){ printf "%s\t%s\t%s\t%s\t%s\n" "$1" "$2" "$3" "$(date -Iseconds)" "$VIEWER" >> "$DONE"; }
+[ -f "$DONE" ] || printf "id\tstatus\tzim\tfinished\tviewer\n" > "$DONE"
 
 # Same marker set the europe queue gates on, minus the build-only checks.
 markers(){ "$PY" - "$1" <<'PYEOF'
@@ -156,7 +158,12 @@ if ! cmp -s resources/viewer/index.html web/drive/viewer/index.html; then
   echo "FATAL: the two viewer copies differ; they must be byte-identical" >&2
   exit 1
 fi
-echo "  viewer at $(git rev-parse --short HEAD) ($(stat -c %s resources/viewer/index.html) B)"
+VIEWER=$(grep -o "SZ_VIEWER_BUILD = '[0-9a-f]\{8\}'" resources/viewer/index.html | head -n 1 | grep -o "[0-9a-f]\{8\}")
+if [ -z "$VIEWER" ]; then
+  echo "FATAL: no viewer code (SZ_VIEWER_BUILD) in resources/viewer/index.html; build the viewer (tools/build_viewer.py)" >&2
+  exit 1
+fi
+echo "  viewer $VIEWER at $(git rev-parse --short HEAD) ($(stat -c %s resources/viewer/index.html) B)"
 
 echo $$ > /storage/streetzim/.rollout-viewer.pid
 
@@ -207,7 +214,12 @@ while :; do
     # upload-pending too: its patched file is on archive.org, waiting for the
     # listing; finish_pending_uploads.sh completes it. Redoing it here would
     # re-validate for hours and send the whole ZIM again.
-    grep -qP "^\Q$id\E\t(uploaded|upload-pending)\t" "$DONE" 2>/dev/null && { processed="$processed $id"; continue; }
+    # Only with this viewer: a row of another, or of none (written before
+    # 2026-12-26), does not count.
+    if grep -qP "^\Q$id\E\t(uploaded|upload-pending)\t[^\t]*\t[^\t]*\t$VIEWER\$" "$DONE" 2>/dev/null; then
+      log "=== $id  already shipped with viewer $VIEWER — skipped"
+      processed="$processed $id"; continue
+    fi
     next="$id	$zim	$term	$bytes"; break
   done < "$TSV"
   [ -z "$next" ] && break
@@ -272,5 +284,6 @@ while :; do
   fi
 done
 
-log "=== rollout complete ==="
-awk -F'\t' 'NR>1{c[$2]++} END{for(k in c) printf "  %-16s %d\n", k, c[k]}' "$DONE" | tee -a "$LOG"
+log "=== rollout of viewer $VIEWER complete ==="
+# each region's last row with this viewer
+awk -F'\t' -v v="$VIEWER" 'NR>1 && $5==v{s[$1]=$2} END{for(i in s) c[s[i]]++; for(k in c) printf "  %-16s %d\n", k, c[k]}' "$DONE" | tee -a "$LOG"

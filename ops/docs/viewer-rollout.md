@@ -51,6 +51,12 @@ A region failing any step is recorded in `rollout-viewer-status.tsv` and
 slot is overwritten wholesale, never appended), so a failed gate leaves a
 patched-but-unshipped local file and the next run simply re-patches it.
 
+Each row's last column is the viewer's code (`SZ_VIEWER_BUILD`, the one the
+About panel shows). A run skips, with a line in the log, only the regions
+already `uploaded` or `upload-pending` with the code it is rolling out, and
+its closing counts are of that code; the status file can stay from one
+rollout to the next.
+
 The marker check asserts the change being rolled out is actually **in** the
 file. Without that a region can burn a 65 GB upload having changed nothing:
 
