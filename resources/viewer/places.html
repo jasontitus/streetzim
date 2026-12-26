@@ -1357,8 +1357,7 @@ const _mapConfigP = fetchJSON(HERE + 'map-config.json').catch(() => null);
   // changes. A missing map-config.json (very old ZIM) means English.
   const cfg = await _mapConfigP;
   szUseLanguage(cfg && cfg.language, location.search);
-  const lang = (cfg && cfg.language) || 'en';
-  _szLang2 = cfg && cfg.baseLanguage && cfg.baseLanguage !== lang ? lang : '';
+  _szLang2 = cfg && cfg.baseLanguage && cfg.baseLanguage !== cfg.language ? cfg.language : null;
   _szPolar = !!cfg && cfg.projection === 'antarctic-polar';
   if (state.originMode === 'gps') {
     state.originLabel = myLocationLabel();
@@ -2240,14 +2239,12 @@ function matchesName(rec, q) {
   return false;
 }
 
-// The name a record is shown by: in a map shown in a second language
-// (map-config's `language` beside another `baseLanguage`) its name in that
-// one, as the map's search box shows it (index.html, _szShownNames).
-let _szLang2 = '';
-function shownName(rec) {
-  const ln = _szLang2 && rec.ln && typeof rec.ln === 'object'
-    && Object.prototype.hasOwnProperty.call(rec.ln, _szLang2) ? rec.ln[_szLang2] : null;
-  return (typeof ln === 'string' && (ln || (typeof rec.nn === 'string' && rec.nn))) || rec.n;
+// A record's name in the map's second language, if it has one, as the
+// map's search box shows it (index.html, _szShownNames).
+let _szLang2 = null;
+function shownName(r) {
+  const v = _szLang2 && r.ln ? r.ln[_szLang2] : null;
+  return v || (v === '' && r.nn) || r.n;
 }
 
 // The viewer fragment for a record's "Map" button: an administrative area
@@ -2379,10 +2376,8 @@ async function streamLeaves(leaves, q, seqCheck) {
 // every host (PWA, Kiwix Desktop, kiwix-serve, iOS Kiwix).
 const FIND_RESULTS_STASH_KEY = 'streetzim_find_results';
 
-// Only the fields the viewer actually needs to render a pin + popup
-// — name, lat/lon, type/subtype/category, brand, contact links. Keeps
-// the JSON blob small for sessionStorage (which has a few-MB cap on
-// most browsers).
+// The fields the viewer needs for a pin and its popup: sessionStorage has a
+// cap of a few MB in most browsers.
 function _pinShape(r) {
   const out = { n: shownName(r), a: r.a, o: r.o };
   for (const k of ('t s cat l ws p soc brand wd q w'.split(' '))) {
@@ -3103,23 +3098,12 @@ function clearNearCustom() {
 
 // ---------- data loading ----------
 
-// Expand a prefix to the set of leaf chunk filenames that hold its
-// records. Three layouts in the wild:
-//   1. Unsplit:        chunks['de'] = size; load 'de.json'.
-//   2. Hot-split:      sub_chunks['de'] = ['de-0','de-1',...,'de-f'];
-//                      each child appears in chunks. Load all 16.
-//   3. Recursively-split (hot prefix split *again*): sub_chunks['ch']
-//      may be empty, with intermediate keys ('ch-0'→['ch-0-0']) and
-//      4-char leaves ('ch-0-0-0') in chunks. The Midwest build hit
-//      this for "ch" (Chicago, Cherokee, …). The manifest *should*
-//      list the intermediate children under sub_chunks['ch'], but
-//      that array can be empty in current builds — fall back to a
-//      chunks-map scan for keys starting with `<prefix>-`.
-// Names that have hash children (`ca~r~c-0`…, or only grandchildren
-// `ca~r~c-0-3`… where every child was split again) or declared sub-chunks,
-// computed once per manifest. searchLeavesFor asks about hundreds of
-// candidate leaves per keystroke, and the scan below is four passes over
-// every chunk key — 1.06 s on a CJK prefix in a 10,855-chunk manifest.
+// Expand a prefix to the leaf chunks that hold its records: its own, its
+// children in sub_chunks, or, where a hot prefix was split again ('ch-0' to
+// 'ch-0-0-0') and that list may be empty, every chunk key under `<prefix>-`.
+// Which names have such children (or only grandchildren) or declared ones is
+// worked out once per manifest: a scan of every key per candidate leaf took
+// 1.06 s on a CJK prefix in a 10,855-chunk manifest.
 function _searchHashParents(m) {
   if (m.__hashParents) return m.__hashParents;
   const parents = Object.create(null);
