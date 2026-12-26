@@ -1640,8 +1640,9 @@ def _verify_terrain(*, args, bbox_str, include_terrain, terrain_dir, terrain_max
         import mercantile
         import math as _math
         bbox_parsed = parse_bbox(bbox_str)
-        # The DEM cells the generator read: bbox + 1 degree on each side, from
-        # the cache every region shares (not --terrain-dir, which holds tiles).
+        # The DEM cells the generator read: bbox + 1 degree on each side and
+        # the rest of the z8 tiles, from the cache every region shares (not
+        # --terrain-dir, which holds tiles).
         dem_dir_v = _terrain.dem_sources_dir()
         cells = [_terrain._glo30_path(dem_dir_v, *c) for c in plan.glo30_cells]
         cells = [p for p in cells if _dem_tif_is_usable(p)]

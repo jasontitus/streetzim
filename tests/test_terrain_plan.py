@@ -67,6 +67,28 @@ def test_a_world_dem_keeps_the_production_layout(tmp_path):
     assert plan.vrt_for_zoom(8, "regional.vrt", None) == "regional.vrt"
 
 
+@pytest.mark.parametrize("bbox", [
+    (73.0, 18.0, 135.0, 54.0),           # its first z8 column starts at 71.72 E
+    (28.0, -12.0, 52.0, 18.0),           # 26.72 E
+    MONACO, (-180.0, 51.0, -129.0, 71.5), (166.0, -47.5, 180.0, -34.0)])
+def test_a_production_z8_tile_has_its_whole_square(tmp_path, bbox):
+    """The shared cache hands an edge tile to the regions it lies inside."""
+    world = tmp_path / "world.tif"
+    world.write_bytes(b"x")
+    cells = set(T.TerrainPlan(bbox, 12, low_zoom_world_vrt=str(world)).glo30_cells)
+    assert set(T._cells(T._tiles_footprint(bbox, 8))) <= cells
+    for z in (8, 9):
+        for t in mercantile.tiles(*bbox, zooms=z):
+            b = mercantile.bounds(t)
+            assert set(T._cells((b.west, b.south, b.east, b.north))) <= cells, t
+    # Nothing of z8 is made up to z7: no more cells than before.
+    west, south, east, north = bbox
+    few = T.TerrainPlan(bbox, 7, low_zoom_world_vrt=str(world)).glo30_cells
+    assert few == [(lat, lon) for lat in range(int(np.floor(south)) - 1, int(np.floor(north)) + 2)
+                   for lon in range(int(np.floor(west)) - 1, int(np.floor(east)) + 2)
+                   if -180 <= lon <= 179]
+
+
 def test_a_missing_world_dem_is_refused_not_ignored(tmp_path):
     # Silently falling back to the fresh layout would change production's
     # tiles; the flag, the plan and the min zoom all refuse instead.

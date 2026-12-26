@@ -499,8 +499,8 @@ def _cells(box):
 class TerrainPlan:
     """Which DEM cells a bbox needs and which mosaic each zoom reads.
 
-    `world_vrt` set: the production layout, unchanged (bbox + 1 degree of
-    GLO-30 for every zoom from 0, the world DEM for z <= 7). Otherwise the
+    `world_vrt` set: the production layout (bbox + 1 degree of GLO-30, and
+    whole z8 tiles; the world DEM for z <= 7). Otherwise the
     layout described above, for a bbox inside [-180, 180]."""
 
     def __init__(self, bbox, max_zoom, min_zoom=None, low_zoom_world_vrt=None):
@@ -515,7 +515,7 @@ class TerrainPlan:
         self.min_zoom = min_zoom
         minlon, minlat, maxlon, maxlat = self.bbox
         if self.world_vrt:
-            self.glo30_cells = [
+            halo = [
                 (lat, lon)
                 for lat in range(math.floor(minlat) - 1, math.floor(maxlat) + 2)
                 for lon in range(math.floor(minlon) - 1, math.floor(maxlon) + 2)
@@ -524,6 +524,10 @@ class TerrainPlan:
                 # 404s on every source. GLO-30 cells are named for their SW
                 # corner, so the valid range is lat -90..89, lon -180..179.
                 if -90 <= lat <= 89 and -180 <= lon <= 179]
+            # A z8 tile is 1.4 degrees wide and can reach past that halo:
+            # it would read 0 m there, and the neighbouring regions share it.
+            whole = _cells(_tiles_footprint(self.bbox, 8)) if max_zoom >= 8 else []
+            self.glo30_cells = sorted({*halo, *whole})
             self.low_cells = []
             self.low_zoom = None
             return
@@ -1015,8 +1019,7 @@ def generate_terrain_tiles(bbox_str, dest_dir, max_zoom=12,
     generated from that DEM instead of the region-bbox mosaic. Prevents
     the bbox-edge stripe bug at low zooms where a tile's footprint
     extends past the region and zero-fills outside. z=8+ still use the
-    regional mosaic (fine-grained detail, no stripe risk since each
-    tile is small).
+    regional mosaic (fine-grained detail), which covers those tiles whole.
 
     An area across the antimeridian is generated one side at a time.
 
