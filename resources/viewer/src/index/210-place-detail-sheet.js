@@ -46,7 +46,7 @@ function _showPlaceDetail(map, r, idx) {
   title.style.cssText = 'margin:0; flex:1 1 auto; font-size:20px;'
     + 'font-weight:700; line-height:1.2;';
   // Shown cut at a ";" (130, szFirstName); records keep the value.
-  title.textContent = szFirstName(r.n) || szT('common.unnamed', '(unnamed)');
+  title.textContent = szFirstName(_szShownNames(r, SZ_LANG2)[0]) || szT('common.unnamed', '(unnamed)');
   header.appendChild(title);
   var close = document.createElement('button');
   close.type = 'button';
@@ -114,7 +114,7 @@ function _showPlaceDetail(map, r, idx) {
     // An article in another language than the map's says which (100).
     actions.appendChild(_detailActionBtn(
       _wikiSheetLabel(_detailArt), '📖', false,
-      function() { openWikiArticle(_detailArt.title, _detailArt.prefix, { lat: r.a, lon: r.o, label: szFirstName(r.n) }); }));
+      function() { openWikiArticle(_detailArt.title, _detailArt.prefix, { lat: r.a, lon: r.o, label: szFirstName(_szShownNames(r, SZ_LANG2)[0]) }); }));
   }
   panel.appendChild(actions);
   var _detailAlso = _wikiAlsoIn(_detailLinks);
@@ -388,7 +388,7 @@ function _detailOpenDirections(r) {
   // away — felt like the click did nothing.
   _hidePlaceDetail({ instant: true });
   // The destination cell's prewarm and the start from the GPS are in there.
-  window.streetzimRouting.directionsTo(r.a, r.o, szFirstName(r.n) || '');
+  window.streetzimRouting.directionsTo(r.a, r.o, szFirstName(_szShownNames(r, SZ_LANG2)[0]) || '');
 }
 
 function _populateWikipediaExtract(slot, wd) {

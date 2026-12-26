@@ -901,16 +901,22 @@ await ok('the switch while an entry\'s detail is open: the detail stays, the lis
   assert.deepStrictEqual(P.list.children.map((r) => r.attrs['data-wiki-lang']), ['de', 'de', 'de']);
 });
 
+const fnSrc = (start) => {
+  const a = HTML.indexOf(start);
+  assert.ok(a >= 0, start);
+  return HTML.slice(a, HTML.indexOf('\nfunction ', a + 10)) + '\n';
+};
+
 // The place sheet (210, _showPlaceDetail) on stubbed globals.
 const SHEET_SRC = fs.readFileSync(`${PARTS_DIR}/210-place-detail-sheet.js`, 'utf8');
-function sheetFor(config, idx, record) {
+function sheetFor(config, idx, record, lang2 = '') {
   const document = panelDocument();
   const body = document.createElement('body');
   document.body = body;
   const fn = new Function('window', 'document', 'history', 'location', 'baseUrl', '_findResultsState',
     '_populateNearby', 'requestAnimationFrame', 'setTimeout', '_szRecentAdd', '_szStorage', '_szRecentStoreKey',
-    'var WIKI_GEO_INDEX = null, WIKI_GEO_QID = null, WIKI_QID_TITLES = null;\n' +
-    slice('// BEGIN polar', '// END polar') + slice('function szHttpUrl(v)', 'function showFatalError') + WIKI_SRC + SHEET_SRC +
+    `var WIKI_GEO_INDEX = null, WIKI_GEO_QID = null, WIKI_QID_TITLES = null, SZ_LANG2 = '${lang2}';\n` +
+    fnSrc('function _szShownNames(') + slice('// BEGIN polar', '// END polar') + slice('function szHttpUrl(v)', 'function showFatalError') + WIKI_SRC + SHEET_SRC +
     '\nreturn { show: _showPlaceDetail, set: function(i) { WIKI_GEO_INDEX = i; WIKI_GEO_QID = {};' +
     ' for (var t in i) { var q = i[t] && i[t][3]; if (q) WIKI_GEO_QID[q] = t; } },' +
     ' packs: function() { return WIKI_PACKS; }, wikiPacksInit: wikiPacksInit, wikiPackSetIndex: wikiPackSetIndex };');
@@ -957,11 +963,8 @@ await ok('the place sheet: "Wikipedia (English)" for another language\'s article
 
 // Names with several values ("Hang Ah Alley;Pagoda Alley"): every view
 // shows the first (runtime szFirstName); lookups keep the record's value.
-const fnSrc = (start) => {
-  const a = HTML.indexOf(start);
-  assert.ok(a >= 0, start);
-  return HTML.slice(a, HTML.indexOf('\nfunction ', a + 10)) + '\n';
-};
+// Of a map in German over an English base: its name in German is shown.
+const GENEVA = { n: 'Geneva', nn: 'Genève', ln: { de: 'Genf' }, a: 46.2, o: 6.15, t: 'place', s: 'city' };
 const MULTI = { n: 'Hang Ah Alley;Pagoda Alley', a: 37.7944, o: -122.4069, t: 'poi', s: 'street', q: 'Q1', l: 'San Francisco' };
 
 await ok('names with several values: the first in the sheet, Find cards, nearby rows, popups', () => {
@@ -973,16 +976,18 @@ await ok('names with several values: the first in the sheet, Find cards, nearby 
   assert.strictEqual(szFirstName(''), '');
   // The place sheet.
   assert.strictEqual(sheetFor({ hasWikiArticles: true }, {}, MULTI).title, 'Hang Ah Alley');
+  assert.deepStrictEqual(['', 'de'].map((l) => sheetFor({}, {}, GENEVA, l).title), ['Geneva', 'Genf']);
   // Find cards, the sheet's nearby rows, a Find marker's popup (200, 240).
   const document = panelDocument();
-  let popupDom = null, wikiName = null;
+  let popupDom = null, wikiName = null, directed = null;
   class Popup { constructor() {} setDOMContent(d) { popupDom = d; return this; } }
-  const F = new Function('document', 'window', 'maplibregl', '_formatDistanceStrip', '_haversineMetersStrip',
+  const make = (lang2) => new Function('SZ_LANG2', 'document', 'window', 'maplibregl', '_formatDistanceStrip', '_haversineMetersStrip',
     '_setActiveResult', '_showPlaceDetail', '_wikiArticleLinks', '_findResultsState',
-    fnSrc('function szHttpUrl(') + fnSrc('function _nearbyRow(') + fnSrc('function _findResultCard(') + fnSrc('function _findResultPopup(') +
+    fnSrc('function _szShownNames(') + fnSrc('function szHttpUrl(') + fnSrc('function _nearbyRow(') + fnSrc('function _findResultCard(') + fnSrc('function _findResultPopup(') +
     fnSrc('function _szPlacePopupDOM(') +
     '\nreturn { _nearbyRow, _findResultCard, _findResultPopup, _szPlacePopupDOM };')(
-    document, {}, { Popup }, () => '1 km', () => 1000, () => {}, () => {}, () => [], { origin: null });
+    lang2, document, { streetzimRouting: { directionsTo: (a, o, n) => { directed = n; } } }, { Popup }, () => '1 km', () => 1000, () => {}, () => {}, () => [], { origin: null });
+  const F = make('');
   const texts = (e) => [e.text ? e.text() : e.textContent].concat((e.children || []).flatMap(texts));
   const card = F._findResultCard({}, MULTI, 0);
   assert.ok(texts(card).includes('Hang Ah Alley'), JSON.stringify(texts(card)));
@@ -995,6 +1000,16 @@ await ok('names with several values: the first in the sheet, Find cards, nearby 
   assert.strictEqual(wikiName, 'Hang Ah Alley');
   const pin = F._szPlacePopupDOM(37.79, -122.40, MULTI.n, {});
   assert.strictEqual(pin.children.find((c) => c.className === 'pin-name').text(), 'Hang Ah Alley');
+  // In the map's second language.
+  const G = make('de');
+  for (const e of [G._findResultCard({}, GENEVA, 0), G._nearbyRow({}, { item: GENEVA, dist: 1, idx: 0 }, false)]) {
+    assert.ok(texts(e).includes('Genf') && !texts(e).includes('Geneva'), JSON.stringify(texts(e)));
+  }
+  G._findResultCard({}, GENEVA, 0).children.flatMap((c) => [c, ...(c.children || [])])
+    .find((e) => e.tag === 'a').on.click({ stopPropagation() {} });
+  assert.strictEqual(directed, 'Genf');
+  G._findResultPopup({}, GENEVA);
+  assert.strictEqual(popupDom.textContent, 'Genf');
   // Unnamed stays unnamed.
   F._findResultPopup({}, { a: 1, o: 2 });
   assert.strictEqual(popupDom.textContent, '(unnamed)');
@@ -1118,13 +1133,13 @@ await ok('names with several values: search rows and the Find page show the firs
   assert.match(pickers, /var label = szFirstName\(_szShownNames\(m\.item, SZ_LANG2\)\[0\]\);/);
   assert.match(pickers, /nameSpan\.textContent = szFirstName\(_szShownNames\(m\.item, SZ_LANG2\)\[0\]\);/);
   const sheet = fs.readFileSync(`${PARTS_DIR}/210-place-detail-sheet.js`, 'utf8');
-  assert.match(sheet, /directionsTo\(r\.a, r\.o, szFirstName\(r\.n\) \|\| ''\)/);
+  assert.match(sheet, /directionsTo\(r\.a, r\.o, szFirstName\(_szShownNames\(r, SZ_LANG2\)\[0\]\) \|\| ''\)/);
   const places = fs.readFileSync(`${REPO}/resources/viewer/places.html`, 'utf8');
-  assert.match(places, /h\.textContent = szFirstName\(r\.n\) \|\| szT\('common\.unnamed'/);
-  assert.match(places, /nameEl\.textContent = szFirstName\(c\.n\) \|\| szT\('common\.unnamed'/);
-  assert.match(places, /state\.originLabel = szFirstName\(r\.n\);\s*showNearPlace\(szFirstName\(r\.n\)\);/);
+  assert.match(places, /h\.textContent = szFirstName\(shownName\(r\)\) \|\| szT\('common\.unnamed'/);
+  assert.match(places, /nameEl\.textContent = szFirstName\(shownName\(c\)\) \|\| szT\('common\.unnamed'/);
+  assert.match(places, /state\.originLabel = szFirstName\(shownName\(r\)\);\s*showNearPlace\(szFirstName\(shownName\(r\)\)\);/);
   // The Map link carries the record's name to the viewer, which cuts it there.
-  assert.match(places, /'&label=' \+ encodeURIComponent\(r\.n \|\| ''\)/);
+  assert.match(places, /'&label=' \+ encodeURIComponent\(shownName\(r\) \|\| ''\)/);
   // Both pages carry the helper (it is in the shared runtime).
   for (const page of ['index.html', 'places.html']) {
     assert.match(fs.readFileSync(`${REPO}/resources/viewer/${page}`, 'utf8'), /function szFirstName\(s\)/, page);

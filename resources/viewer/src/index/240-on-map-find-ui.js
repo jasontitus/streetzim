@@ -821,7 +821,7 @@ function _nearbyRow(map, entry, isLast) {
     'font-weight:600; font-size:14px;'
     + 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap;'
   );
-  name.textContent = szFirstName(entry.item.n) || szT('common.unnamed', '(unnamed)');
+  name.textContent = szFirstName(_szShownNames(entry.item, SZ_LANG2)[0]) || szT('common.unnamed', '(unnamed)');
   col.appendChild(name);
   var meta = document.createElement('div');
   meta.style.cssText = (
@@ -870,7 +870,7 @@ function _findResultCard(map, r, idx) {
     'font-weight:600; font-size:14px;'
     + 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap;'
   );
-  name.textContent = szFirstName(r.n) || szT('common.unnamed', '(unnamed)');
+  name.textContent = szFirstName(_szShownNames(r, SZ_LANG2)[0]) || szT('common.unnamed', '(unnamed)');
   card.appendChild(name);
 
   var sub = document.createElement('div');
@@ -906,7 +906,7 @@ function _findResultCard(map, r, idx) {
   dir.addEventListener('click', function(e) {
     e.stopPropagation();
     if (window.streetzimRouting && window.streetzimRouting.directionsTo) {
-      window.streetzimRouting.directionsTo(r.a, r.o, szFirstName(r.n) || '');
+      window.streetzimRouting.directionsTo(r.a, r.o, szFirstName(_szShownNames(r, SZ_LANG2)[0]) || '');
     }
   });
   actions.appendChild(dir);

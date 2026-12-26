@@ -1357,6 +1357,8 @@ const _mapConfigP = fetchJSON(HERE + 'map-config.json').catch(() => null);
   // changes. A missing map-config.json (very old ZIM) means English.
   const cfg = await _mapConfigP;
   szUseLanguage(cfg && cfg.language, location.search);
+  const lang = (cfg && cfg.language) || 'en';
+  _szLang2 = cfg && cfg.baseLanguage && cfg.baseLanguage !== lang ? lang : '';
   _szPolar = !!cfg && cfg.projection === 'antarctic-polar';
   if (state.originMode === 'gps') {
     state.originLabel = myLocationLabel();
@@ -2238,10 +2240,20 @@ function matchesName(rec, q) {
   return false;
 }
 
+// The name a record is shown by: in a map shown in a second language
+// (map-config's `language` beside another `baseLanguage`) its name in that
+// one, as the map's search box shows it (index.html, _szShownNames).
+let _szLang2 = '';
+function shownName(rec) {
+  const ln = _szLang2 && rec.ln && typeof rec.ln === 'object'
+    && Object.prototype.hasOwnProperty.call(rec.ln, _szLang2) ? rec.ln[_szLang2] : null;
+  return (typeof ln === 'string' && (ln || (typeof rec.nn === 'string' && rec.nn))) || rec.n;
+}
+
 // The viewer fragment for a record's "Map" button: an administrative area
 // with a box is fitted to it (`bounds=`; `map=` for older viewers).
 function mapHashFor(r, here) {
-  const pin = '&pin=' + r.a + ',' + r.o + '&label=' + encodeURIComponent(r.n || '');
+  const pin = '&pin=' + r.a + ',' + r.o + '&label=' + encodeURIComponent(shownName(r) || '');
   const bb = r.bb;
   if (r.t === 'admin' && Array.isArray(bb) && bb.length === 4
       && bb.every((v) => typeof v === 'number' && isFinite(v))) {
@@ -2372,7 +2384,7 @@ const FIND_RESULTS_STASH_KEY = 'streetzim_find_results';
 // the JSON blob small for sessionStorage (which has a few-MB cap on
 // most browsers).
 function _pinShape(r) {
-  const out = { n: r.n, a: r.a, o: r.o };
+  const out = { n: shownName(r), a: r.a, o: r.o };
   for (const k of ('t s cat l ws p soc brand wd q w'.split(' '))) {
     if (r[k]) out[k] = r[k];
   }
@@ -2619,7 +2631,7 @@ function renderResults() {
 
     const h = document.createElement('h3');
     // Shown cut at a ";" (runtime szFirstName); matching keeps the record's value.
-    h.textContent = szFirstName(r.n) || szT('common.unnamed', '(unnamed)');
+    h.textContent = szFirstName(shownName(r)) || szT('common.unnamed', '(unnamed)');
     li.appendChild(h);
 
     const meta = document.createElement('p');
@@ -2705,7 +2717,7 @@ function renderResults() {
     // PWA and at the ZIM's root in Kiwix, where `../index.html` is out of
     // bounds (zimcheck refuses it).
     let href = HERE + 'index.html#dest=' + r.a + ',' + r.o
-             + '&label=' + encodeURIComponent(r.n || '');
+             + '&label=' + encodeURIComponent(shownName(r) || '');
     // Only a real GPS fix may ride along as origin — index.html labels
     // any `origin=` "Current location" and caches it as the device
     // position, which was wrong for a "Search near <city>" pick or a
@@ -2911,7 +2923,7 @@ function renderNearResults(cands, activeIdx, error) {
     row.setAttribute('role', 'option');
     row.setAttribute('aria-selected', i === activeIdx ? 'true' : 'false');
     const nameEl = document.createElement('div');
-    nameEl.textContent = szFirstName(c.n) || szT('common.unnamed', '(unnamed)');
+    nameEl.textContent = szFirstName(shownName(c)) || szT('common.unnamed', '(unnamed)');
     row.appendChild(nameEl);
     const sub = [];
     if (c.cat) sub.push(prettyKind(c.cat));
@@ -3067,8 +3079,8 @@ function onNearKeydown(e) {
 function pickNearResult(r) {
   state.origin = { lat: r.a, lon: r.o };
   state.originMode = 'custom';
-  state.originLabel = szFirstName(r.n);
-  showNearPlace(szFirstName(r.n));
+  state.originLabel = szFirstName(shownName(r));
+  showNearPlace(szFirstName(shownName(r)));
   // A place picked to search near drops "Limit to map area": the map's
   // last view is likely elsewhere ("Cancún" picked with the map on the
   // Caribbean left only places 600 km away). Ticking the box brings it back.

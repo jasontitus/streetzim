@@ -190,7 +190,8 @@ Latin name already).
 - **Viewer:** matched by any of them; a result on a map shown in a
   second language (`SZ_LANG2`, a merged language-pack ZIM) shows `ln[lang]`
   first (`""`: `nn`), beside `nn` (or `n` when that is the same): "Genf ·
-  Genève". The Find page matches them too.
+  Genève". The Find page matches them too, and it, the Find cards and the
+  place sheet show the first of them.
 - **Streets:** a bilingual street sign ("شارع الفراعنة" over "RUE
   PHARAONS", Hebrew, Arabic and English in Israel) is often read best in
   its second language, and a photo search can only find the street under

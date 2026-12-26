@@ -548,14 +548,14 @@ async function findPage({ hash = '', files = FILES } = {}) {
     if (down.has(u)) throw new Error('network lost');
     return files[u] === undefined ? { ok: false, status: 404 } : { ok: true, json: async () => JSON.parse(JSON.stringify(files[u])) };
   };
-  const { state } = new Function('document', 'window', 'location', 'localStorage', 'sessionStorage', 'fetch', 'navigator', 'console',
-    fs.readFileSync(`${REPO}/resources/viewer/i18n/runtime.js`, 'utf8') + PAGE_SRC + '\nreturn { state };')(
+  const { state, _pinShape } = new Function('document', 'window', 'location', 'localStorage', 'sessionStorage', 'fetch', 'navigator', 'console',
+    fs.readFileSync(`${REPO}/resources/viewer/i18n/runtime.js`, 'utf8') + PAGE_SRC + '\nreturn { state, _pinShape };')(
     doc, { addEventListener() {}, dispatchEvent() {}, localStorage: { getItem: () => null }, location: {} },
     { pathname: '/places.html', search: '', hash },
     { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }, removeItem() {} }, { getItem: () => null }, fetch,
     { geolocation: { getCurrentPosition: (f) => gets.push(f) } }, { log() {}, warn() {} });
   await tick();
-  return { state, doc, near, down, n, gets, rows: els['near-results'], says: () => els['status-text'],
+  return { state, _pinShape, all, doc, near, down, n, gets, rows: els['near-results'], says: () => els['status-text'],
     noOrigin() { state.originMode = 'none'; },
     async type(text) { els.q.value = text; els.q.fire('input'); await tick(230); },
     async near_(text) { near.value = text; near.fire('input'); await tick(230); },
@@ -715,6 +715,21 @@ await okPage('Find: "Search near" is a combobox and scrolls to the row the arrow
   p.near.fire('keydown', { key: 'Escape' });
   assert.deepStrictEqual([p.near.attrs['aria-activedescendant'], p.near.attrs['aria-expanded']], [undefined, 'false']);
   assert.match(PLACES, /<span id="status-text"[^>]* role="status"/);
+});
+
+await okPage('Find: a map shown in a second language names places in it, on the map and in links too', async () => {
+  const rec = { n: 'Geneva', nn: 'Genève', ln: { de: 'Genf', fr: '' }, t: 'poi', s: 'bar', a: 1, o: 2 };
+  const shown = async (cfg) => {
+    const p = await findPage({ files: { ...FILES, '/map-config.json': cfg, '/category-index/chip-bars.json': [rec] } });
+    p.noOrigin(); await p.tapChip('bars');
+    const label = (e) => decodeURIComponent((/&label=([^&]*)/.exec(e.href || '') || [])[1] || '');
+    const links = p.all.map(label).filter(Boolean);
+    return [p.all.some((e) => e.textContent === 'Geneva'), links, p._pinShape(p.state.results[0]).n];
+  };
+  assert.deepStrictEqual(await shown({ language: 'de', baseLanguage: 'en' }), [false, ['Genf', 'Genf'], 'Genf']);
+  assert.deepStrictEqual(await shown({ language: 'fr', baseLanguage: 'en' }), [false, ['Genève', 'Genève'], 'Genève']);
+  assert.deepStrictEqual(await shown({ language: 'it', baseLanguage: 'en' }), [true, ['Geneva', 'Geneva'], 'Geneva']);
+  assert.deepStrictEqual(await shown({ language: 'de' }), [true, ['Geneva', 'Geneva'], 'Geneva']);
 });
 
 console.log(`\n${pass} passed`);
