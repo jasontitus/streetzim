@@ -138,6 +138,25 @@ ok('leaves resolve through expandPrefix, so hash children are included', () => {
   assert.ok(!leaves.includes('ca~r~p'));
 });
 
+ok('a leaf whose hash children were all split again is read in both viewers', () => {
+  // The writer lists final leaves only, under the plain prefix: nothing
+  // names av~e~a or av~e~a-0 (united-states, the "aven..." addresses).
+  const leaves = ['av~e~a-0-0', 'av~e~a-0-1', 'av~e~a-1-0'];
+  const manifest = { char_split: { av: ['e'] }, sub_chunks: { av: [...leaves, 'av~e~p'] },
+                     chunks: Object.fromEntries([...leaves, 'av~e~p', '7_~a'].map((k) => [k, 9])) };
+  const html = fs.readFileSync(`${REPO}/${VIEWERS[0]}`, 'utf8');
+  const cut = (src, from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
+  const getPrefixes = new Function('manifest', 'normalizeText',
+    block + cut(html, 'function getPrefixes(query, opts) {', 'function scoreResults(') + 'return getPrefixes;')(manifest, S.fold);
+  const got = getPrefixes('Avenue 7');
+  for (const l of leaves) assert.ok(got.includes(l), `index.html: ${l} not in ${got}`);
+  const places = fs.readFileSync(`${REPO}/${VIEWERS[1]}`, 'utf8');
+  const expand = new Function('state', cut(places, 'function _searchHashParents(m) {', 'async function loadChunk(') +
+    'return expandPrefix;')({ manifests: { search: manifest } });
+  assert.deepStrictEqual(expand('av~e~a'), leaves);
+  assert.deepStrictEqual(expand('av~x~a'), []);
+});
+
 ok('a leaf is never listed twice', () => {
   const manifest = { char_split: { ca: ['r', 'r~a'] }, chunks: {} };
   const leaves = S.leavesFor(manifest, 'ca', 'cara', 'cara', () => ['ca~r~c']);

@@ -20,7 +20,7 @@ importScripts('./fzstd.js', './zim-reader.js');
 // changed viewer always produces a new precache and the old one is
 // dropped on activate. Keep the 'streetzim-drive-shell-' prefix — the
 // activate handler only deletes caches carrying it.
-const SHELL_CACHE = 'streetzim-drive-shell-444736b4b5';
+const SHELL_CACHE = 'streetzim-drive-shell-070109773c';
 
 // One name per file: the names a page also goes by (viewer/index.html,
 // viewer/places.html) are looked up under these (shellKey).

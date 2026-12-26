@@ -4825,7 +4825,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = '0860850f';
+var SZ_VIEWER_BUILD = 'd26560f3';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {
@@ -8428,8 +8428,9 @@ function _hashParents() {
 if (manifest.__hashParents) return manifest.__hashParents;
 var parents = {};
 for (var k in manifest.chunks) {
-var cut = k.lastIndexOf('-');
-if (cut > 0) parents[k.slice(0, cut)] = 1;
+for (var cut = k.lastIndexOf('-'); cut > 0; cut = k.lastIndexOf('-', cut - 1)) {
+parents[k.slice(0, cut)] = 1;
+}
 }
 for (var sk in subChunks) parents[sk] = 1;
 manifest.__hashParents = parents;

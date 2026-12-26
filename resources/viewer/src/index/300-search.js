@@ -1456,14 +1456,16 @@ var SEARCH_SHARDS = (function () {
     // the plain prefix as before.
     var subChunks = (manifest && manifest.sub_chunks) || {};
 
-    // Which names have hash children (`ca~r~c-0`…), computed once per
+    // Which names have hash children (`ca~r~c-0`…, or only grandchildren
+    // `ca~r~c-0-3`… where every child was split again), computed once per
     // manifest instead of re-scanning every chunk key per candidate leaf.
     function _hashParents() {
       if (manifest.__hashParents) return manifest.__hashParents;
       var parents = {};
       for (var k in manifest.chunks) {
-        var cut = k.lastIndexOf('-');
-        if (cut > 0) parents[k.slice(0, cut)] = 1;
+        for (var cut = k.lastIndexOf('-'); cut > 0; cut = k.lastIndexOf('-', cut - 1)) {
+          parents[k.slice(0, cut)] = 1;
+        }
       }
       for (var sk in subChunks) parents[sk] = 1;
       manifest.__hashParents = parents;
