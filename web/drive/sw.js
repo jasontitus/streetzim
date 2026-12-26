@@ -30,6 +30,7 @@ const SHELL_URLS = [
   './icon-192.png',
   './icon-512.png',
   './preview-config.js',
+  './preview-items.js',
   './viewer/',
   // The clean URL the viewer navigates to (Firebase cleanUrls +
   // trailingSlash), not places.html, which redirects to it.

@@ -299,8 +299,8 @@ test('the viewer is cached from one deploy: one file lost keeps the old ones, al
 });
 
 test('with the storage full an update installs, loses nothing, and downloads nothing again', async () => {
-  for (const [room, freed] of [[0, true], [0, false], [3, true], [3, false], [1, true], [5, false], [9, true], [9, false], [11, false]]) {
-    const fits = room === 11 || (room === 9 && freed);
+  for (const [room, freed] of [[0, true], [0, false], [3, true], [3, false], [1, true], [5, false], [9, true], [9, false], [12, false]]) {
+    const fits = room === 12 || (room === 9 && freed);
     let up = true;
     const asked = [];
     const sw = shell((path) => { if (!up) throw new TypeError('offline'); asked.push(path); return 'new'; }, { [OLD]: shellFiles('old') });
@@ -397,6 +397,22 @@ test('a page from the cache gets its scripts from there too, though the network 
   const sw = shell(() => 'v2', { [SHELL]: shellFiles('v1') });
   await sw.get('/drive/viewer/', 'GET', 'page', true);
   assert.equal(await (await sw.get('/drive/viewer/maplibre-gl.js', 'GET', 'page')).text(), 'v2', 'a page from the network');
+});
+
+test('the picker opens from the cache on a network that hangs: every script it waits for is stored', async () => {
+  const scripts = [...read('web/drive/index.html').matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(scripts.includes('/drive/preview-items.js'));
+  let hung = false;
+  const sw = shell(() => (hung ? new Promise(() => {}) : 'new'), { [OLD]: shellFiles('old') });
+  await sw.install();
+  await sw.activate();
+  hung = true;
+  for (const path of scripts) {
+    const answer = sw.get(path, 'GET', 'page');
+    await new Promise((r) => setTimeout(r, 20));
+    sw.elapse(5000);
+    assert.equal((await within(1000, answer)).status, 200, path);
+  }
 });
 
 test('a page of a newer deploy waits for its own scripts; one of the same deploy need not', async () => {
