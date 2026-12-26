@@ -4904,7 +4904,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = '75fa6acc';
+var SZ_VIEWER_BUILD = 'b64a0f04';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {
@@ -5067,7 +5067,7 @@ if (!box || !(w > 0 && h > 0)) return box;
 function my(lat) { return Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) * 180 / Math.PI; }
 function lat(y) { return Math.atan(Math.exp(y * Math.PI / 180)) * 360 / Math.PI - 90; }
 var x0 = box[0][0], x1 = box[1][0], y0 = my(box[0][1]), y1 = my(box[1][1]);
-var per = 1.3 * Math.max((x1 - x0) / w, (y1 - y0) / h);
+var per = 2 * Math.max((x1 - x0) / w, (y1 - y0) / h);
 var dx = per * w / 2, dy = per * h / 2, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
 if (dx * 2 >= 359) return box;
 return [[cx - dx, lat(Math.max(-180, cy - dy))], [cx + dx, lat(Math.min(180, cy + dy))]];
@@ -14113,7 +14113,8 @@ pad.left = 30;
 pad.left = r.right - m.left + 25;
 }
 var c = document.getElementById('controls').getBoundingClientRect();
-if (c.height && c.width < m.width * 0.3) pad.right = m.right - c.left + 18;
+if (c.height > c.width) pad.right = m.right - c.left + 18;
+else if (c.height) pad.top = Math.min(c.bottom - m.top + 30, m.height * 0.5);
 } catch (e) {}
 return pad;
 }

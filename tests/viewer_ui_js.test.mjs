@@ -1827,7 +1827,7 @@ await ok('Directions: the whole box fits on the screen, on any shape of screen',
     const r = room(kyiv, w, h);
     const rw = r[1][0] - r[0][0], rh = my(r[1][1]) - my(r[0][1]);
     assert.ok(Math.abs(rw / rh - w / h) < 1e-6, 'the shape of the screen');
-    assert.ok(rw >= 0.4 * 1.29 && rh >= (my(50.55) - my(50.35)) * 1.29, `${w}x${h}`);
+    assert.ok(rw >= 0.4 * 1.99 && rh >= (my(50.55) - my(50.35)) * 1.99, `${w}x${h}`);
   }
   const wide = [[-170, -60], [170, 70]];
   assert.strictEqual(room(wide, 800, 400), wide);              // no wider than the world

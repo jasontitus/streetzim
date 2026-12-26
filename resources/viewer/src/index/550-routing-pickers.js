@@ -635,7 +635,8 @@
         pad.left = r.right - m.left + 25;
       }
       var c = document.getElementById('controls').getBoundingClientRect();
-      if (c.height && c.width < m.width * 0.3) pad.right = m.right - c.left + 18;
+      if (c.height > c.width) pad.right = m.right - c.left + 18;          // a column
+      else if (c.height) pad.top = Math.min(c.bottom - m.top + 30, m.height * 0.5);   // a row (a phone on its side)
     } catch (e) {}
     return pad;
   }
