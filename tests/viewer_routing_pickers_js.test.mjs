@@ -1529,10 +1529,10 @@ function popups(o = {}) {
   const f = { n: 0, wait };
   new Function('map', 'baseUrl', 'fetch', 'window', 'maplibregl', 'szDisplayLabelOf', '_wikiLocalFacts', '_wikiArticleLinks',
     '_wikiReadLabel', '_wikiAlsoIn', '_szPopupGap', 'WIKI_PACKS', 'document', 'openWikiArticle',
-    part('400-wikidata-popup.js') + '\ninitWikidataPopups(map, { hasWikidata: true });')(
+    part('400-wikidata-popup.js') + `\ninitWikidataPopups(map, ${JSON.stringify(o.config || { hasWikidata: true })});`)(
     map, '', () => { f.n++; return new Promise((r) => wait.push((d) => r({ ok: true, json: async () => d }))); }, window, { Popup },
-    (p) => p.name, (x) => x, () => [], () => '', () => null, () => {}, [],
-    document, () => {});
+    (p) => p.name, (x) => x, () => o.links || [], () => 'Read', () => null, () => {}, [],
+    document, (...a) => o.opened.push(a));
   const tap = async (name, qid, x, geometry = { type: 'Point', coordinates: [0, 0] }) => {
     map.feats = [{ properties: { name, wikidata: qid }, geometry }];
     on.click[0]({ point: { x, y: 0 }, lngLat: { lat: 1, lng: 2 }, originalEvent: {} });
@@ -1595,6 +1595,23 @@ await ok('Directions from a tapped place lead to the place, not to where the fin
       assert.deepStrictEqual(asked, [[...to, 'A']]);
     }
   }
+});
+await ok('a tapped place on a map with articles and no Wikidata links its article', async () => {
+  // The popup of a search result (_szPlacePopupDOM) is part 200's: a stand-in.
+  globalThis._szPlacePopupDOM = () => ({ children: [], querySelector: () => null,
+    insertBefore(c) { this.children.push(c); } });
+  globalThis.szLabelOf = (p) => p.name;
+  try {
+    for (const has of [true, false]) {
+      const o = { config: { hasWikiArticles: has }, links: has ? [{ title: 'Vaduz', prefix: '' }] : [], opened: [] };
+      const p = popups(o);
+      await p.tap('Vaduz', 'Q1844', 0);
+      const got = p.showing()[0].dom.children;
+      assert.strictEqual(got.length, has ? 1 : 0);
+      if (has) got[0].on.click({ stopPropagation() {} });
+      assert.deepStrictEqual(o.opened, has ? [['Vaduz', '']] : []);
+    }
+  } finally { delete globalThis._szPlacePopupDOM; delete globalThis.szLabelOf; }
 });
 await ok('the cursor stays a crosshair while a tap picks a route point', async () => {
   const p = popups({ routing: { panelActive: true } });

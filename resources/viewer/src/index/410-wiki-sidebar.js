@@ -1,9 +1,9 @@
 // --- Wiki sidebar: show Wikipedia entries in current viewport ---
 function initWikiSidebar(map, config) {
   // Wikipedia packs (100, wiki-packs) bring the panel to a base without
-  // Wikidata of its own.
+  // Wikidata of its own; so do articles of its own (--no-wikidata).
   wikiPacksInit(config);
-  if (!config.hasWikidata && !WIKI_PACKS.length) return;
+  if (!config.hasWikidata && !config.hasWikiArticles && !WIKI_PACKS.length) return;
 
   var toggle = document.getElementById('wiki-toggle');
   var panel = document.getElementById('wiki-panel');

@@ -817,6 +817,18 @@ await ok('the Wiki panel without wikiPacks: the old rows, markers and count, ele
   }
 });
 
+await ok('a map with Wikipedia articles and no Wikidata has the Wiki button, panel and markers', async () => {
+  const P = await openPanel({ hasWikiArticles: true }, { 'wiki-geo-index.json': BASE });
+  assert.strictEqual(P.$['wiki-toggle'].style.display, 'block');
+  assert.deepStrictEqual([P.list.children.length, P.map.markers.length], [4, 4]);
+  // An entry opens, without facts to show.
+  P.list.children[0].on.click();
+  await P.flush();
+  assert.match(P.list.text(), /Vaduz|Eschen|Malbun|Old Bridge/);
+  // Neither: no button.
+  await assert.rejects(openPanel({ hasWikiArticles: false }, {}));
+});
+
 await ok('the Wiki panel with packs: German first, English tagged, the switch filters', async () => {
   const store = { m: {}, getItem(k) { return k in this.m ? this.m[k] : null; }, setItem(k, v) { this.m[k] = v; }, removeItem() {} };
   const P = await openPanel(DE_MAP, { 'wiki-geo-index.json': BASE, '~w/de/wiki-geo-index.json': DE }, { storage: store });

@@ -406,9 +406,9 @@ function initWikidataPopups(map, config) {
     var shown = szDisplayLabelOf(props);
     var at = placePoint(e, feat), lat = at.lat, lon = at.lng;
     var kind = props.subclass || props.class || '';
-    // A base without Wikidata of its own can still have Wikipedia packs:
-    // their articles for the label's Q-ID go above "Directions to here".
-    var qid = WIKI_PACKS.length && typeof props.wikidata === 'string'
+    // A map without Wikidata can still have Wikipedia articles, its own or
+    // a pack's: those for the label's Q-ID go above "Directions to here".
+    var qid = (WIKI_PACKS.length || config.hasWikiArticles) && typeof props.wikidata === 'string'
       && /^Q\d+$/.test(props.wikidata) ? props.wikidata : null;
     function placeDOM(enrich) {
       var box = _szPlacePopupDOM(lat, lon, shown, enrich);
