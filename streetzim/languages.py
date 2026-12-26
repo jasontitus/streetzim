@@ -139,8 +139,11 @@ def two_letter(code: str) -> str:
 
 # Right-to-left scripts: the viewer's layout is left-to-right; labels and
 # search results still render correctly (MapLibre's RTL plugin). Gilaki
-# and Mazandarani (Iran's tiles) are written in Arabic script too.
-RTL = frozenset({"ar", "fa", "he", "ur", "glk", "mzn"})
+# and Mazandarani (Iran's tiles) are written in Arabic script too. The second
+# row has no tiles, only Wikipedia packs: their articles are laid out right
+# to left (cloud/wiki_articles.py).
+RTL = frozenset({"ar", "fa", "he", "ur", "glk", "mzn",
+                 "ps", "sd", "ug", "ks", "dv", "ckb", "skr"})
 
 
 # Wikipedia editions whose code is not the language's code: Bhojpuri is

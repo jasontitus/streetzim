@@ -637,10 +637,16 @@ def clean_article_html(html: str, title: str, source_url: str,
     if kept:
         h = _restore_links(h, kept)
 
+    # A right-to-left article runs right to left; the bar and the footer,
+    # written in English, keep their own direction.
+    from streetzim.languages import RTL
+    page_lang = lang or _LANG
+    rtl = page_lang in RTL
     safe_title = (title.replace("&", "&amp;").replace("<", "&lt;")
                   .replace(">", "&gt;"))
     return (
-        f"<!DOCTYPE html><html lang=\"{lang or _LANG}\"><head><meta charset=\"utf-8\">"
+        f"<!DOCTYPE html><html lang=\"{page_lang}\"" + (' dir="rtl"' if rtl else "")
+        + "><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         "<link rel=\"icon\" href=\"data:,\">"
         f"<title>{safe_title}</title>"
@@ -652,7 +658,7 @@ def clean_article_html(html: str, title: str, source_url: str,
         "figure{margin:1em 0}img{max-width:100%;height:auto;border-radius:4px}"
         "figcaption{font-size:.85em;color:#555;margin-top:.3em}"
         ".gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:.8em}"
-        + BACK_BAR_CSS +
+        + BACK_BAR_CSS + (".sz-back,footer{direction:ltr}" if rtl else "") +
         "</style></head><body>"
         + back_to_map_bar(title if path_title is None else path_title, prefix_depth) +
         f"<h1>{safe_title}</h1>\n{lead_html}{h}\n{gallery_html}"

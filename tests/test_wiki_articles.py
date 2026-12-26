@@ -59,6 +59,16 @@ class CleanArticleTests(unittest.TestCase):
         out = wa.clean_article_html(html, "T", "https://en.wikipedia.org/wiki/T")
         return out.split("</h1>\n", 1)[1].split("\n<footer>")[0]
 
+    def test_right_to_left_articles_are_laid_out_right_to_left(self):
+        for lang in ("ar", "fa", "he", "ur", "ps", "sd"):
+            out = wa.clean_article_html("<p>\u0646\u0635</p>", "T", "u", lang=lang)
+            self.assertTrue(out.startswith(f'<!DOCTYPE html><html lang="{lang}" dir="rtl"><head>'), out[:80])
+            # The bar and the footer are English: not turned round.
+            self.assertIn(".sz-back,footer{direction:ltr}</style>", out)
+        out = wa.clean_article_html("<p>x</p>", "T", "u", lang="de")
+        self.assertTrue(out.startswith('<!DOCTYPE html><html lang="de"><head>'))
+        self.assertNotIn("direction:", out)
+
     def test_superscripts_that_carry_meaning_are_kept(self):
         for html, want in [
                 ("<p>an area of 12 km<sup>2</sup>.</p>", "<p>an area of 12 km\u00b2.</p>"),
