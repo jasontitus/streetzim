@@ -23,6 +23,11 @@ function ok(name, fn) {
   try { fn(); console.log('ok   ', name); pass++; }
   catch (e) { console.error('FAIL ', name, '\n      ', e.message); process.exitCode = 1; }
 }
+async function okAsync(name, fn) {
+  let err = null;
+  try { await fn(); } catch (e) { err = e; }
+  ok(name, () => { if (err) throw err; });
+}
 
 const html = (f) => fs.readFileSync(`${REPO}/${f}`, 'utf8');
 function blockOf(file) {
@@ -198,7 +203,7 @@ function check(m, label, { placesToo }) {
       const a = getPrefixes(q);
       if (a.targeted) targeted++;
       if (!a.some((x) => leaves.includes(x))) bad.push(`index ${q} -> ${a.slice(0, 4)} not in ${leaves}`);
-      if (placesToo && f.length >= 3) {
+      if (placesToo) {
         const b = places.searchLeavesFor(q) || places.prefixesFor(q).flatMap(places.expandPrefix);
         if (!b.some((x) => leaves.includes(x))) bad.push(`places ${q} -> ${b.slice(0, 4)} not in ${leaves}`);
       }
@@ -221,6 +226,55 @@ ok('places.html targets a ZIM whose only split prefixes have ranges', () => {
   const got = placesFor(only).searchLeavesFor(r.n);
   assert.ok(got && got.targeted, `not targeted: ${got}`);
   assert.ok(got.some((x) => where[r.i].includes(x)), `${r.n}: ${got} not in ${where[r.i]}`);
+});
+
+// The Find page's search over a fetch that takes a moment and counts.
+function findPage(leaves, reply) {
+  const net = { now: 0, most: 0, urls: [] };
+  const chunks = Object.fromEntries(leaves.map((l) => [l, 1]));
+  const state = { manifests: { search: { chunks, sub_chunks: { de: [] }, char_split: { de: ['n', 'r'] } } },
+    cache: { chunks: new Map() } };
+  const shown = [];
+  const api = new Function('SEARCH_SHARDS', 'state', 'fetch', 'applyResults', 'DATA', `
+    let _querySeq = 0;
+    const maybeFetchOriginFirst = () => false, setStatus = () => {}, szT = (k, en) => en;
+    const cacheKeep = (map, k, v) => { map.set(k, v); return v; };
+    const addOnce = (list, seen, k, r) => { if (!seen.has(k)) { seen.set(k, r); list.push(r); } };
+    ${['foldText', 'prefixKeyFor', 'prefixesFor', 'searchLeavesFor', '_searchHashParents', 'expandPrefix',
+      'matchesName', 'indexFailedText'].map((n) => fnSource(PL, n)).join('\n')}
+    ${['streamLeaves', 'fetchParts', 'runNameQuery', 'loadChunk', 'fetchJSON']
+      .map((n) => 'async ' + fnSource(PL, n).replace(/^async /, '')).join('\n')}
+    return { runNameQuery };`)(S, state, async (url) => {
+    net.urls.push(url); net.most = Math.max(net.most, ++net.now);
+    await new Promise((r) => setTimeout(r, 1));
+    net.now--;
+    return { ok: true, json: async () => reply(url) };
+  }, (r) => shown.push(r), '');
+  return { ...api, net, shown };
+}
+
+await okAsync('Find reads two typed characters a few leaves at a time, places first, up to its cap', async () => {
+  const leaves = [];
+  for (let i = 0; i < 200; i++) for (const t of ['a', 'c', 'p', 's']) leaves.push(`de~n~${t}-${i.toString(16)}`);
+  const reply = (url) => Array.from({ length: 20 }, (_, i) => ({ n: `Den ${url} ${i}`, a: i, o: 0, t: 'place' }));
+  const f = findPage(leaves, reply);
+  await f.runNameQuery('de');
+  assert.ok(f.net.most <= 6, `${f.net.most} at once`);
+  const n = f.shown[0].length;                    // each file under way may add one
+  assert.ok(n >= 2000 && n <= 2006, `${n} matches`);
+  assert.ok(f.net.urls.length <= 106, `${f.net.urls.length} files read`);
+  assert.ok(f.net.urls.every((u) => /~c-/.test(u)), 'places first');
+  // Nothing there but addresses: not read at all, as they would be dropped.
+  const none = findPage(leaves.filter((l) => /~a-/.test(l)), reply);
+  await none.runNameQuery('de');
+  assert.deepStrictEqual([none.net.urls, none.shown], [[], [[]]]);
+  // Typed on: the older query stops asking, and shows nothing.
+  const g = findPage(leaves, () => []);
+  const old = g.runNameQuery('de');
+  const newer = g.runNameQuery('den');
+  await Promise.all([old, newer]);
+  assert.strictEqual(g.shown.length, 1);
+  assert.ok(g.net.urls.length < 2 * 600 + 10, `${g.net.urls.length} files read`);
 });
 
 ok('a viewer that ignores char_ranges (every viewer before it) still finds every record', () => {

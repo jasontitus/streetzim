@@ -2300,7 +2300,7 @@ function searchLeavesFor(q, opts) {
   const man = state.manifests && state.manifests.search;
   if (!man || !(man.char_split || man.char_ranges)) return null;
   const folded = foldText(q).trim();
-  if (folded.length < 3) return null;      // 2 chars: whole prefix, as before
+  if (folded.length < 2) return null;
   const words = SEARCH_SHARDS.words(folded, man);
   words.push(folded.replace(/\s/g, '_'));
   const seen = new Set();
@@ -2311,7 +2311,10 @@ function searchLeavesFor(q, opts) {
     const leaves = (opts && opts.noTargeting) ? null
       : SEARCH_SHARDS.leavesFor(man, key, word, folded, expandPrefix);
     if (leaves === null) {
-      for (const leaf of expandPrefix(key)) {
+      // Places first, streets last: streamLeaves stops at its cap.
+      const tier = (l) => 'cpsa'.indexOf((/~([cpsa])(-|$)/.exec(l) || '')[1]);
+      for (const leaf of expandPrefix(key).sort((a, b) => tier(a) - tier(b))) {
+        if (tier(leaf) > 2 && !/\d/.test(folded)) continue;
         if (!seen.has(leaf)) { seen.add(leaf); out.push(leaf); }
       }
       continue;
@@ -2330,9 +2333,8 @@ function searchLeavesFor(q, opts) {
 // carry `error`, the last one of a leaf that did not arrive.
 async function streamLeaves(leaves, q, seqCheck) {
   const qn = foldText(q);
-  // Address leaves are only in `leaves` when searchLeavesFor decided the
-  // query earns them (a digit and >= 4 characters), so anything that
-  // arrives here is wanted; this only filters the legacy whole-prefix path.
+  // searchLeavesFor leaves out address leaves; this is for leaves of an
+  // older layout, which mix them with the rest.
   const includeAddrs = /\d/.test(qn);
   const MAX_CONCURRENT = 6;
   const MAX_MATCHES = 2000;

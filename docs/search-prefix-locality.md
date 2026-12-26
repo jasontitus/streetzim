@@ -132,8 +132,9 @@ manifest size per region, and the validator must fail a manifest over 4 MB.
 * Fall back to the full leaf set when the targeted leaves yield fewer than ~5
   matches, restoring mid-word hits ("Caiçara" for `car`, ~2 % of hits).
 * 2 characters: unchanged (all leaves, streamed, capped).
-* `places.html` additionally needs the map page's streaming fetcher and its
-  addresses-only-on-a-digit rule; today it `Promise.all`s every leaf.
+* `places.html` streams too, 6 leaves at a time up to 2000 matches. Of a whole
+  prefix it reads tier c first, then p, then s, and a only for a query with a
+  digit.
 
 ### Text folding
 
