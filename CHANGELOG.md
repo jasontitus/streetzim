@@ -37,6 +37,7 @@ articles lost. The online preview opens only the project's own maps.
 - The name of the road a route follows is drawn over the route instead of under it (2026-11-24; ba720857)
 - **Maps in another language name places in it everywhere:** the Find page, its cards and "Search near", Nearby, popups, the place sheet and Directions say Genf like the label and the search box do, not Geneva (2026-12-26; 7923ee42, f3568f49)
 - Fixed: a place's popup took the cursor from a search box tapped meanwhile, the Directions panel folded away while one of its boxes was typed in, and the search bar could be scrolled off the screen (2026-11-24; ba720857)
+- Fixed: the pins of a category, or of Nearby's articles, stayed on the map under a Directions panel, with nothing on screen to take them away; they now go and come back with their own panel (2026-12-26)
 - Fixed: category results that arrived late covered a Directions panel opened meanwhile (2026-12-26; e749edd1)
 - Fixed: on a small screen the address suggestions of the Directions panel were cut off after about one row (2026-12-26; 5c716ab0)
 - Fixed: "Directions to here" of a tapped place led to where the finger was, kilometres off on a city's label at a low zoom; it now leads to the place (2026-12-26; 1c45f5a1)

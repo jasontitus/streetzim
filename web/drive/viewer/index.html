@@ -907,7 +907,7 @@ font: inherit; color: var(--accent);
 .search-no-results {
 padding: 16px 14px; color: var(--text-tertiary); font-size: 13px; text-align: center;
 }
-.sz-card-hidden { display: none !important; }
+.sz-card-hidden, .sz-under-find .sz-pins-find, .sz-under-wiki .sz-pins-wiki { display: none !important; }
 #wiki-panel {
 position: absolute; top: calc(10px + var(--top-inset, 0px)); left: 10px;
 bottom: calc(30px + var(--safe-bottom, 0px)); width: 320px;
@@ -4825,7 +4825,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = 'a12cedf4';
+var SZ_VIEWER_BUILD = '005916f6';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {
@@ -5267,12 +5267,20 @@ if (shown) el.classList.remove('sz-card-hidden'); else el.classList.add('sz-card
 var f = hooks ? (shown ? d.resume : d.suspend) : null;
 if (typeof f === 'function') { try { f(); } catch (e) {} }
 }
+function _szCardPins() {
+var body = typeof document === 'undefined' ? null : document.body;
+if (!body || !body.classList) return;
+for (var name in _szCards.defs) {
+if (szCardHidden(name)) body.classList.add('sz-under-' + name); else body.classList.remove('sz-under-' + name);
+}
+}
 function szCardOpen(name) {
 var o = _szCards.order, at = o.indexOf(name);
 if (at === o.length - 1 && at >= 0) { _szCardShow(name, true, false); return; }
 if (o.length) _szCardShow(o[o.length - 1], false, true);
 if (at >= 0) o.splice(at, 1);
 o.push(name);
+_szCardPins();
 _szCardShow(name, true, at >= 0);
 }
 function szCardClosed(name) {
@@ -5280,6 +5288,7 @@ var o = _szCards.order, at = o.indexOf(name);
 if (at < 0) return;
 var wasTop = at === o.length - 1;
 o.splice(at, 1);
+_szCardPins();
 _szCardShow(name, true, false);
 if (wasTop && o.length) _szCardShow(o[o.length - 1], true, true);
 }
@@ -5364,6 +5373,7 @@ var popup = _findResultPopup(map, r);
 if (popup) marker.setPopup(popup);
 (function(idx) {
 var el = marker.getElement();
+el.classList.add('sz-pins-find');
 el.style.cursor = 'pointer';
 el.addEventListener('click', function() {
 for (var k = 0; k < _findResultsState.markers.length; k++) {
@@ -11142,6 +11152,7 @@ function setWikiMarkers(items) {
 clearWikiMarkers();
 _wikiMarkerOrder(items).forEach(function(it) {
 var el = _wikiMarkerEl(it);
+el.classList.add('sz-pins-wiki');
 el.addEventListener('click', function(e) {
 e.stopPropagation(); flyAndDetail(it);
 });

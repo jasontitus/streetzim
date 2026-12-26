@@ -127,6 +127,7 @@ function renderFindResultsFromStash(map, stash) {
     // multiple popups on the map.
     (function(idx) {
       var el = marker.getElement();
+      el.classList.add('sz-pins-find');
       el.style.cursor = 'pointer';
       el.addEventListener('click', function() {
         for (var k = 0; k < _findResultsState.markers.length; k++) {

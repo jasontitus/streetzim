@@ -118,6 +118,7 @@ function initWikiSidebar(map, config) {
     clearWikiMarkers();
     _wikiMarkerOrder(items).forEach(function(it) {
       var el = _wikiMarkerEl(it);
+      el.classList.add('sz-pins-wiki');    // hidden with the panel (145)
       el.addEventListener('click', function(e) {
         e.stopPropagation(); flyAndDetail(it);
       });

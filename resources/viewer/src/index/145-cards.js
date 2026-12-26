@@ -15,6 +15,9 @@
 //   szCardClosed(name)  the panel closed itself: out of the stack, and the
 //                       one under it comes back if it was on top
 //   szCardHidden(name)  open but under another panel
+// A panel's pins on the map have the class sz-pins-<name>: under another
+// panel they are hidden with it (<body> has sz-under-<name>), since what
+// takes them away, its x, is hidden too.
 var _szCards = { order: [], defs: {} };
 function szCardDefine(name, def) { _szCards.defs[name] = def || {}; }
 function _szCardShow(name, shown, hooks) {
@@ -28,12 +31,20 @@ function _szCardShow(name, shown, hooks) {
   var f = hooks ? (shown ? d.resume : d.suspend) : null;
   if (typeof f === 'function') { try { f(); } catch (e) {} }
 }
+function _szCardPins() {
+  var body = typeof document === 'undefined' ? null : document.body;
+  if (!body || !body.classList) return;
+  for (var name in _szCards.defs) {
+    if (szCardHidden(name)) body.classList.add('sz-under-' + name); else body.classList.remove('sz-under-' + name);
+  }
+}
 function szCardOpen(name) {
   var o = _szCards.order, at = o.indexOf(name);
   if (at === o.length - 1 && at >= 0) { _szCardShow(name, true, false); return; }
   if (o.length) _szCardShow(o[o.length - 1], false, true);
   if (at >= 0) o.splice(at, 1);
   o.push(name);
+  _szCardPins();
   _szCardShow(name, true, at >= 0);
 }
 function szCardClosed(name) {
@@ -41,6 +52,7 @@ function szCardClosed(name) {
   if (at < 0) return;
   var wasTop = at === o.length - 1;
   o.splice(at, 1);
+  _szCardPins();
   _szCardShow(name, true, false);     // no class left on a closed panel
   if (wasTop && o.length) _szCardShow(o[o.length - 1], true, true);
 }

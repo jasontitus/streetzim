@@ -1791,8 +1791,11 @@ await ok('a popup takes the cursor only as it opens, and not from a box being ty
 
 // One panel at a time (sz-cards, 145-cards.js).
 await ok('panels: the one opened shows, the one under it waits, closing brings it back', () => {
-  const api = new Function(slice('// BEGIN sz-cards', '// END sz-cards')
-    + '\nreturn { szCardDefine, szCardOpen, szCardClosed, szCardHidden };')();
+  const under = new Set();                                    // <body>'s classes: whose pins are hidden
+  const api = new Function('document', slice('// BEGIN sz-cards', '// END sz-cards')
+    + '\nreturn { szCardDefine, szCardOpen, szCardClosed, szCardHidden };')(
+    { body: { classList: { add: (c) => under.add(c), remove: (c) => under.delete(c) } } });
+  const pinsHidden = () => [...under].sort().join(',');
   const mkEl = () => { const c = new Set(); return { classList: { add: (x) => c.add(x), remove: (x) => c.delete(x) }, hidden: () => c.has('sz-card-hidden') }; };
   const els = { wiki: mkEl(), routing: mkEl(), find: mkEl() };
   const log = [];
@@ -1810,11 +1813,13 @@ await ok('panels: the one opened shows, the one under it waits, closing brings i
   assert.deepStrictEqual(log, ['wiki-']);                    // a new panel: no resume of its own
   api.szCardOpen('find');                                     // a chip: Directions waits too
   assert.strictEqual(els.routing.hidden(), true);
+  assert.strictEqual(pinsHidden(), 'sz-under-routing,sz-under-wiki');
   assert.deepStrictEqual(log, ['wiki-', 'routing-']);
   api.szCardClosed('find');                                   // Find closed: Directions back
   assert.strictEqual(els.routing.hidden(), false);
   assert.strictEqual(els.wiki.hidden(), true);
   assert.deepStrictEqual(log.slice(2), ['routing+']);
+  assert.strictEqual(pinsHidden(), 'sz-under-wiki');          // Find's are not: it is closed
   api.szCardOpen('wiki');                                     // the Wiki toggle: Nearby on top again
   assert.strictEqual(els.wiki.hidden(), false);
   assert.strictEqual(els.routing.hidden(), true);
@@ -1826,6 +1831,7 @@ await ok('panels: the one opened shows, the one under it waits, closing brings i
   assert.strictEqual(api.szCardHidden('routing'), false);
   assert.strictEqual(els.wiki.hidden(), false);
   assert.deepStrictEqual(log.slice(5), []);
+  assert.strictEqual(pinsHidden(), '');
   api.szCardClosed('wiki');                                   // the last one: nothing to bring back
   assert.strictEqual(api.szCardHidden('wiki'), false);
   api.szCardClosed('wiki');                                   // closing twice is harmless
