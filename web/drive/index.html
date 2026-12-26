@@ -157,6 +157,7 @@
 
 <!-- Range-proxy base URL for streaming archive.org ZIMs (may be empty). -->
 <script src="/drive/preview-config.js"></script>
+<script src="/drive/preview-items.js"></script>
 <script>
 (function() {
   'use strict';
@@ -582,6 +583,15 @@
   const IA_DOWNLOAD_RE = /^https?:\/\/archive\.org\/(?:download|serve)\/(streetzim-[a-z0-9-]+)\/([A-Za-z0-9._-]+\.zim)(?:[?#].*)?$/;
   const IA_ITEM_RE = /^(?:https?:\/\/archive\.org\/(?:details|download)\/)?(streetzim-[a-z0-9-]+)\/?$/;
 
+  // Exact names (preview-items.js): anyone can make a streetzim-* item.
+  function checkItem(item) {
+    const items = window.STREETZIM_PREVIEW_ITEMS;
+    if (!items) throw new Error('The list of maps did not load. Reload this page.');
+    if (items.indexOf(item) < 0) {
+      throw new Error(item + ' is not one of StreetZim\'s own maps on archive.org, so it can\'t be streamed.');
+    }
+  }
+
   function previewProxy() {
     return String(window.STREETZIM_PREVIEW_PROXY || '').replace(/\/+$/, '');
   }
@@ -640,9 +650,13 @@
   async function resolveZimUrl(raw) {
     raw = String(raw || '').trim();
     let m = IA_ITEM_RE.exec(raw);
-    if (m) raw = await newestZimInItem(m[1]);
+    if (m) {
+      checkItem(m[1]);
+      raw = await newestZimInItem(m[1]);
+    }
     m = IA_DOWNLOAD_RE.exec(raw);
     if (m) {
+      checkItem(m[1]);
       const proxy = previewProxy();
       if (!proxy) {
         throw new Error('Online preview is not switched on for this site: ' +

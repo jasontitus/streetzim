@@ -3,3 +3,6 @@
 name = "streetzim-preview-proxy"
 main = "worker.js"
 compatibility_date = "2026-01-01"
+# More archive.org items than items.js lists (a test of new ones):
+# [vars]
+# EXTRA_ITEMS = "streetzim-langtest-greece streetzim-langtest-greece-lang"

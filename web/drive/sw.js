@@ -864,7 +864,25 @@ async function streamRaw(reader, span, mime, request, event) {
   return new Response(src.slice(span.offset + start, span.offset + end + 1), { status, headers });
 }
 
+// The ZIM's pages (articles, search pages) open on the site's own origin,
+// and need no script: the policy keeps one in the ZIM from running as the
+// site. The hash is the "Back to map" link's onclick (backBarHtml and
+// cloud/wiki_articles.py), the only script let through; where a browser does
+// not know 'unsafe-hashes' the link is a plain one. Scripts the viewer
+// itself loads from a ZIM (the sign reader) are not pages and not covered.
+const ZIM_PAGE_CSP = "script-src 'unsafe-hashes' 'sha256-2gn0NGQsJ93LhPHs9oO8vSE9rK3VdALqi8Q0YplYjI4='; " +
+  "object-src 'none'; base-uri 'none'; form-action 'none'";
+function isPage(request, mime) {
+  return request.mode === 'navigate' || /^[^;]*(?:html|xml)/i.test(mime || '');
+}
+
 async function serveFromZim(viewerPath, request, event) {
+  const res = await zimResponse(viewerPath, request, event);
+  if (isPage(request, res.headers.get('Content-Type'))) res.headers.set('Content-Security-Policy', ZIM_PAGE_CSP);
+  return res;
+}
+
+async function zimResponse(viewerPath, request, event) {
   try {
     const reader = await getReader();
     if (!reader) return noZim();

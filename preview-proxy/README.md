@@ -5,7 +5,7 @@ archive.org instead of a local file, so a visitor can look at a region
 before downloading it. archive.org's download servers answer HTTP Range
 requests but send no CORS headers, and its `/cors/` endpoint sends CORS
 headers but ignores Range, so the browser needs this small proxy in
-between. It forwards ranged GET/HEAD requests for `streetzim-*` items to
+between. It forwards ranged GET/HEAD requests for the project's own items to
 `https://archive.org/download/…`, streams the bytes back and adds the CORS
 headers. Nothing is buffered or stored. When archive.org ignores the range
 and answers `200` with the whole file, the proxy answers `503` instead: the
@@ -15,6 +15,8 @@ Files:
 
 - `ia-range-proxy.js` — the handler (`handleRequest(Request) → Response`),
   Fetch-API only, so it runs unchanged on Cloudflare Workers, Deno or Node.
+- `items.js` — the items it serves, by name. `web/generate.py` adds a map
+  when it goes live; deploy this worker and `build-proxy/` again after that.
 - `worker.js`, `wrangler.toml` — Cloudflare Workers packaging.
 - `node-adapter.mjs`, `serve-local.mjs` — run the handler on Node for
   local testing (`node preview-proxy/serve-local.mjs 8766`).

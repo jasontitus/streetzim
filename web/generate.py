@@ -1462,6 +1462,63 @@ def preview_proxy_url(path=PREVIEW_CONFIG_PATH):
     return m.group(2).strip() if m else ""
 
 
+# The archive.org items the online preview streams: exact names, because
+# anyone can make a `streetzim-*` item, and a ZIM's pages open on the site's
+# own origin. Two copies of one list: the picker's (web/drive/) and the range
+# proxy's (preview-proxy/, the build worker's too).
+_PREVIEW_ITEMS_RE = re.compile(r"ITEMS = \[(.*?)\];", re.S)
+
+
+def preview_items_files():
+    root = os.path.dirname(SCRIPT_DIR)
+    return (os.path.join(SCRIPT_DIR, "drive", "preview-items.js"), os.path.join(root, "preview-proxy", "items.js"))
+
+
+def preview_items():
+    """The items web/drive/preview-items.js lists; none without the file."""
+    try:
+        with open(preview_items_files()[0], encoding="utf-8") as f:
+            m = _PREVIEW_ITEMS_RE.search(f.read())
+    except OSError:
+        return set()
+    if not m:
+        raise ValueError("web/drive/preview-items.js: no STREETZIM_PREVIEW_ITEMS list in it")
+    return set(re.findall(r"'([^']*)'", m.group(1)))
+
+
+def update_preview_items(maps):
+    """Lists the maps that went live since the last build, in both files, and
+    returns the list. Only an item with the uploader of the maps already
+    listed: a region not published yet has a name anyone could take first.
+    None is ever dropped (an archive.org hiccup must not end a preview)."""
+    listed = preview_items()
+    live = {f"streetzim-{e['region']['id']}": (e.get("meta") or {}).get("uploader") for e in maps if e["live"]}
+    owners = {who for item, who in live.items() if item in listed and who}
+    new = sorted(item for item, who in live.items() if item not in listed and who in owners)
+    held = sorted(item for item, who in live.items() if item not in listed and who not in owners)
+    if held:
+        print(f"WARNING: no online preview for {held}: not in web/drive/preview-items.js, and archive.org does not "
+              "name the uploader of the maps listed there. If the item is yours, add it to that file and to "
+              "preview-proxy/items.js.")
+    if not new:
+        return listed
+    items = listed | set(new)
+    text = ",\n".join(f"  '{item}'" for item in sorted(items))
+    for path in preview_items_files():
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        out, n = _PREVIEW_ITEMS_RE.subn(lambda m: f"ITEMS = [\n{text},\n];", src, count=1)
+        if n != 1:
+            raise ValueError(f"{path}: no ITEMS list in it")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(out)
+    print(f"Online preview: {new} added to web/drive/preview-items.js and preview-proxy/items.js. Redeploy both "
+          "workers (`npx wrangler deploy` in preview-proxy/ and in build-proxy/), or they refuse these maps.")
+    return items
+
+
 def build_recipes_dir():
     """web/build/recipes/ (where ops/langpack/publish_site.sh puts recipes)."""
     return os.path.join(SCRIPT_DIR, "build", "recipes")
@@ -2196,6 +2253,12 @@ def collect_maps(archive_items, builder, preview=False):
         print("Refusing to write site — re-run when archive.org's "
               "metadata API is reachable.", file=sys.stderr)
         sys.exit(2)
+    if preview:
+        items = update_preview_items(out)
+        for e in out:
+            e["preview_ok"] = f"streetzim-{e['region']['id']}" in items
+            if e["live"] and not e["preview_ok"]:
+                LIBRARY[e["region"]["id"]]["preview"] = None
     return out
 
 
@@ -2320,7 +2383,7 @@ def render_lang_card(e, lang, preview=False, builder_on=True):
         links.append(_a(href, t(lang, "card_download"), "btn-primary", fallback=fb, track="download", rid=rid, name=name))
         if builder_on:
             note = f'\n        <p class="map-card-note">{t(lang, "card_no_lang")}</p>'
-    if preview:
+    if preview and e.get("preview_ok", True):
         links.append(_a(_preview_href(e), t(lang, "card_preview"), "btn-secondary",
                         title=t_attr(lang, "card_preview_title"), track="preview", rid=rid, name=name))
     links.append(f'<a class="btn btn-secondary" href="{page}">{t(lang, "card_map_page")}</a>')
@@ -2607,7 +2670,7 @@ def _write_page(maps, lang, sub, preview=False, builder_on=True):
                 continue
             cards.append(render_live_card(
                 region, fmt_size(lang, e["size"]), item_meta=e["meta"], torrent_ok=e["torrent_ok"],
-                build_date=e["built"], preview=preview, lang=lang, build_page=e["build_ok"], fresh=e["fresh"],
+                build_date=e["built"], preview=preview and e.get("preview_ok", True), lang=lang, build_page=e["build_ok"], fresh=e["fresh"],
                 map_page=f"/maps/{region['id']}/" if lang == "en" and region.get("language", "en") == "en" else None))
     print(f"[{lang}] Rendered {live_count} live, {upcoming_count} upcoming")
 
@@ -2734,7 +2797,7 @@ def render_map_page(e, lang, template, parts, preview=False, builder_on=True):
     body.append(f'<p>{when(e["built"])}{t(lang, "mp_dl_original_note")}</p>'
                 f'{torrent(f"/torrents/{rid}.torrent" if e["torrent_ok"] else None)}')
     more = []
-    if preview:
+    if preview and e.get("preview_ok", True):
         more.append(_a(_preview_href(e), t(lang, "mp_dl_preview"), "btn-secondary", track="preview", rid=rid, name=name))
     if lang == "en" and e.get("build_ok"):
         more.append(_a(f"/build/?region={urllib.parse.quote(rid)}", t(lang, "card_languages"), "btn-secondary",

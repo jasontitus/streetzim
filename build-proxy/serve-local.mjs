@@ -27,7 +27,7 @@ const server = http.createServer(async (req, res) => {
   const cpu0 = process.cpuUsage();
   let response;
   try {
-    response = req.url.startsWith('/merged/') ? await merged(request, null) : await handleRequest(request);
+    response = req.url.startsWith('/merged/') ? await merged(request, null) : await handleRequest(request, { extraItems: process.env.EXTRA_ITEMS });
   } catch (err) {
     res.writeHead(500, { 'Content-Type': 'text/plain' });
     res.end('worker error: ' + (err && err.stack || err) + '\n');

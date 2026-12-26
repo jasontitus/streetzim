@@ -328,15 +328,28 @@ cache on them, so partial responses cache correctly there without
 ZIM content — search pages, wiki articles — renders on the
 `streetzim.web.app` origin, so a link must not be able to point the
 viewer at a ZIM on a hostile server. The picker only streams
-`https://archive.org/download/streetzim-*/….zim` (rewritten onto the
-proxy), a language version on the build worker's origin
+`https://archive.org/download/<item>/….zim` (rewritten onto the proxy)
+for the items named in `web/drive/preview-items.js` (anyone can make
+another `streetzim-…` item on archive.org), a language version on the build worker's origin
 (`STREETZIM_MERGED_ORIGIN`) at exactly
 `/merged/<region>/<lang>/<uuid>/<file>.zim`, written out as is (no
 credentials, query or fragment), or same-origin URLs (used by the local
 smoke test); everything else is refused with a message. The proxy independently refuses
-anything that is not a `streetzim-*` item and a `.zim` file, requires a
+anything that is not a `.zim` file of the items in `preview-proxy/items.js`
+(the same list, plus each map's `<item>-lang`), requires a
 single-range `Range` header on `GET`, and never follows a caller-supplied
 URL.
+
+`web/generate.py` adds a map to both lists when it goes live, if its
+item's uploader is the one of the maps already listed; else it says so and
+the map has no Preview button until its item is added to both files by hand.
+The proxy's copy takes effect when `preview-proxy/` and `build-proxy/` are
+deployed again. Items for a test go in the workers' `EXTRA_ITEMS` variable.
+
+As a second layer, the service worker sends the ZIM's own pages (articles,
+search pages) with a `Content-Security-Policy` that runs no script but the
+"Back to map" link's. It does not cover scripts the viewer itself loads
+from the ZIM (the sign reader), so it does not replace the lists.
 
 ## Testing
 

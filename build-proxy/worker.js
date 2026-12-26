@@ -124,7 +124,7 @@ export default {
       }
       return merged(request, ctx);
     }
-    return handleRequest(request);
+    return handleRequest(request, { extraItems: env.EXTRA_ITEMS });
   },
 };
 

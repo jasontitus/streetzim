@@ -79,3 +79,55 @@ def test_the_build_index_marks_photo_search(tmp_path):
     gen.write_build_index({"greece": True, "kyiv": True, "france": True}, str(rd), photo={"kyiv": True, "greece": False})
     got = {r["id"]: r.get("photo_search") for r in json.loads((rd / "index.json").read_text())["regions"]}
     assert got == {"greece": False, "kyiv": True, "france": None}
+
+
+def _site(tmp_path, monkeypatch, listed):
+    """web/ and preview-proxy/ of a test site, both listing `listed`."""
+    web = tmp_path / "web"
+    files = [web / "drive" / "preview-items.js", tmp_path / "preview-proxy" / "items.js"]
+    for f, head in zip(files, ("window.STREETZIM_PREVIEW_ITEMS", "export const ITEMS")):
+        f.parent.mkdir(parents=True)
+        f.write_text(f"// {head}\n{head} = [\n" + "".join(f"  'streetzim-{i}',\n" for i in listed) + "];\n// end\n")
+    monkeypatch.setattr(gen, "SCRIPT_DIR", str(web))
+    return files
+
+
+def _live(rid, uploader):
+    return {"live": True, "region": {"id": rid}, "meta": {"uploader": uploader} if uploader else {}}
+
+
+def test_a_map_that_goes_live_is_added_to_the_preview_lists_when_its_uploader_is_ours(tmp_path, monkeypatch, capsys):
+    """Anyone can make a streetzim-<region> item before the project does, and
+    a listed item's pages open on the site's origin."""
+    files = _site(tmp_path, monkeypatch, ["greece", "kyiv"])
+    maps = [_live("greece", "owner@example.org"), _live("malta", "owner@example.org"),
+            _live("vietnam", "someone@example.net"), _live("sudan", None), {"live": False, "region": {"id": "peru"}}]
+    assert gen.update_preview_items(maps) == {"streetzim-greece", "streetzim-kyiv", "streetzim-malta"}
+    out = capsys.readouterr().out
+    assert "['streetzim-sudan', 'streetzim-vietnam']" in out and "wrangler deploy" in out
+    assert "example.org" not in out and "example.net" not in out
+    for f in files:
+        text = f.read_text()
+        assert text.count("'streetzim-") == 3 and "  'streetzim-malta',\n" in text and text.endswith("];\n// end\n")
+    assert gen.preview_items() == {"streetzim-greece", "streetzim-kyiv", "streetzim-malta"}
+
+
+def test_without_a_known_uploader_nothing_is_added(tmp_path, monkeypatch):
+    files = _site(tmp_path, monkeypatch, ["greece"])
+    before = [f.read_text() for f in files]
+    assert gen.update_preview_items([_live("greece", None), _live("malta", None)]) == {"streetzim-greece"}
+    assert [f.read_text() for f in files] == before
+
+
+def test_a_map_that_is_not_listed_gets_no_preview(tmp_path, monkeypatch):
+    _site(tmp_path, monkeypatch, ["greece"])
+    monkeypatch.setattr(gen, "REGIONS", [{**REGION, "id": i} for i in ("greece", "malta")])
+    monkeypatch.setattr(gen, "LIBRARY", {})
+    monkeypatch.setattr(gen, "fetch_item_details", lambda item, **kw: {
+        "files": [{"name": f"osm-{item[10:]}-2026-10-06.zim", "size": "5000000", "md5": "0" * 32}], "metadata": {}})
+    maps = gen.collect_maps({"greece": {"item_size": 1}, "malta": {"item_size": 1}}, {}, True)
+    assert {e["region"]["id"]: e["preview_ok"] for e in maps} == {"greece": True, "malta": False}
+    assert gen.LIBRARY["greece"]["preview"] and gen.LIBRARY["malta"]["preview"] is None
+    for e, want in zip(maps, (1, 0)):
+        html = gen.render_lang_card(e, "de", preview=True)
+        assert html.count('data-track="preview"') == want

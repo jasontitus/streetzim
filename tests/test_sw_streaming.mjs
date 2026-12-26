@@ -96,6 +96,12 @@ async function main() {
     { path: '~w/de/wiki-article/Baz', mime: 'text/html', cluster: zstdCluster,
       data: Buffer.from('<html><head></head><body><nav class="sz-back"><a href="../../../index.html#map=12/47.1/9.5" ' +
                         'onclick="x">&#8592; Back to map</a></nav><p>Pack body.</p></body></html>') },
+    // Pages with scripts of their own, of three kinds.
+    { path: 'evil.html', mime: 'text/html', cluster: zstdCluster,
+      data: Buffer.from('<html><body onload="document.title=\'ran\'"><script>document.title="ran"</script><script src="evil.js"></script><p>evil</p></body></html>') },
+    { path: 'evil.svg', mime: 'image/svg+xml', cluster: zstdCluster,
+      data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>document.documentElement.setAttribute("data-ran","1")</script></svg>') },
+    { path: 'evil.js', mime: 'text/javascript', data: Buffer.from('document.title="ran"'), cluster: zstdCluster },
     { path: '~w/de/wiki-geo-index.json', mime: 'application/json', data: Buffer.from('{}'), cluster: zstdCluster },
   ];
   const specs = [{ extended: false }, { extended: true }];
@@ -352,6 +358,21 @@ async function main() {
         assert.ok(r.text.includes('class="sz-back"'), r.text);
         assert.ok(r.text.includes('href="/drive/viewer/"'), r.text);
         assert.ok(r.text.includes('<p>Article body.</p>'));
+      });
+      await check(label + ': a page in the ZIM runs no script on this origin; the Back-to-map link still goes back', async () => {
+        const p2 = await page.browserContext().newPage();
+        try {
+          await p2.goto(origin + '/drive/?picker=1', { waitUntil: 'domcontentloaded' });
+          await p2.goto(origin + '/drive/viewer/evil.html', { waitUntil: 'load' });
+          assert.equal(await p2.evaluate(() => document.querySelector('p').textContent), 'evil');
+          assert.equal(await p2.evaluate(() => document.title), '');
+          await p2.goto(origin + '/drive/viewer/evil.svg', { waitUntil: 'load' });
+          assert.equal(await p2.evaluate(() => document.documentElement.getAttribute('data-ran')), null);
+          await p2.goto(origin + '/drive/?picker=1', { waitUntil: 'domcontentloaded' });
+          await p2.goto(origin + '/drive/viewer/wiki-article/Foo_Bar.html', { waitUntil: 'load' });
+          await Promise.all([p2.waitForNavigation({ waitUntil: 'domcontentloaded' }), p2.click('.sz-back a')]);
+          assert.equal(await p2.evaluate(() => location.pathname + location.search), '/drive/?picker=1');
+        } finally { await p2.close(); }
       });
       await check(label + ': a Wikipedia pack\'s article gets it too, at its depth', async () => {
         const r = await get('~w/de/wiki-article/Foo_Bar');

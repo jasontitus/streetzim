@@ -3,13 +3,15 @@
 //
 //   node tests/preview_proxy_js.test.mjs
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import http2 from 'node:http2';
 import { test } from 'node:test';
 import { handleRequest } from '../preview-proxy/ia-range-proxy.js';
+import { ITEMS } from '../preview-proxy/items.js';
 import { nodeAdapter } from '../preview-proxy/node-adapter.mjs';
 
-const PATH = '/streetzim-x/osm-x-2026-09-08.zim';
+const PATH = '/streetzim-washington-dc/osm-washington-dc-2026-09-08.zim';
 const realFetch = globalThis.fetch;
 // Runs fn with archive.org answered by `upstream(url, init)`.
 async function withArchive(upstream, fn) {
@@ -41,6 +43,29 @@ test('a 200 to a range is neither passed on nor cacheable', async () => {
     assert.equal(part.status, 206);
     assert.match(part.headers.get('Cache-Control'), /^public/);
   });
+});
+
+test('only StreetZim\'s own items, by name: a streetzim-* item anyone made is refused unread', async () => {
+  const asked = [];
+  const status = async (item, opts) => (await handleRequest(new Request(`https://p.test/${item}/osm-x-2026-09-08.zim?bytes=0-79`), opts)).status;
+  await withArchive((url) => { asked.push(url); return new Response('Z'.repeat(80), { status: 206 }); }, async () => {
+    for (const item of ['streetzim-evil', 'streetzim-greece2', 'streetzim-evil-lang', 'streetzim-', 'constructor']) {
+      assert.equal(await status(item), 403, item);
+    }
+    assert.deepEqual(asked, []);
+    // A map's item and its language packs'.
+    for (const item of ['streetzim-greece', 'streetzim-greece-lang']) assert.equal(await status(item), 206, item);
+    // Named by the operator, for a test of new items.
+    assert.equal(await status('streetzim-langtest-greece', { extraItems: 'streetzim-a, streetzim-langtest-greece' }), 206);
+    assert.equal(await status('streetzim-evil', { extraItems: 'streetzim-langtest-greece' }), 403);
+  });
+});
+
+test('the picker and the proxy have the same list of maps', () => {
+  const window = {};
+  new Function('window', fs.readFileSync(new URL('../web/drive/preview-items.js', import.meta.url), 'utf8'))(window);
+  assert.deepEqual(window.STREETZIM_PREVIEW_ITEMS, ITEMS);
+  assert.ok(ITEMS.length > 80 && ITEMS.every((item) => /^streetzim-[a-z0-9-]+$/.test(item)));
 });
 
 async function nodeProxy(fn) {

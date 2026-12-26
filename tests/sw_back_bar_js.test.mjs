@@ -46,6 +46,16 @@ await ok('the bar as the build writes it is reworded too (a ">" in its onclick)'
   assert.strictEqual(run(BUILT_REAL, 'en'), BUILT_REAL.replace('../../../index.html', '/drive/viewer/'));
 });
 
+await ok('the policy on a ZIM\'s pages lets the bar\'s own onclick through, as written here and by the build', async () => {
+  const { createHash } = await import('node:crypto');
+  const allowed = SW.match(/ZIM_PAGE_CSP = "script-src 'unsafe-hashes' '(sha256-[^']+)'; "/)[1];
+  const onclick = (html) => html.match(/onclick="([^"]*)"/)[1];
+  const built = fs.readFileSync(`${REPO}/cloud/wiki_articles.py`, 'utf8');
+  for (const js of [onclick(api.backBarHtml('de')), onclick(built)]) {
+    assert.strictEqual('sha256-' + createHash('sha256').update(js).digest('base64'), allowed);
+  }
+});
+
 await ok('English, no language, or one without a table: the old bar, byte for byte', () => {
   for (const lang of [undefined, '', 'en', 'EN', 'qu', 'qqx', 42]) {
     assert.strictEqual(api.backBarHtml(lang), OLD_BAR, String(lang));

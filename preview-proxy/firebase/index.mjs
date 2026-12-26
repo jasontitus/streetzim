@@ -11,7 +11,7 @@
 //   "functions": {
 //     "source": "preview-proxy/firebase",
 //     "codebase": "preview-proxy",
-//     "predeploy": ["cp preview-proxy/ia-range-proxy.js preview-proxy/node-adapter.mjs preview-proxy/firebase/"]
+//     "predeploy": ["cp preview-proxy/ia-range-proxy.js preview-proxy/items.js preview-proxy/node-adapter.mjs preview-proxy/firebase/"]
 //   },
 //   "hosting": { "rewrites": [{ "source": "/ia/**", "function": { "functionId": "iaRange", "region": "us-central1" } }], ... }
 //

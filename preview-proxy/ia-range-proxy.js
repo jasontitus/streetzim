@@ -15,11 +15,20 @@
 // Fetch API only, so the same file runs on Cloudflare Workers
 // (worker.js), Deno, or Node ≥ 18 (serve-local.mjs).
 
+import { ITEMS, EXTRA_ITEMS } from './items.js';
+
 const UPSTREAM = 'https://archive.org/download/';
 
-// Only StreetZim's own items, only .zim files. This is not a general
-// archive.org proxy — anything else would just burn the quota.
-const ITEM_RE = /^streetzim-[a-z0-9-]+$/;
+// Only StreetZim's own items, by name, and only .zim files. Not every
+// `streetzim-*` item: anyone can make one on archive.org, and what this
+// proxy serves is opened on the site's own origin. A map's item goes with
+// its language packs' (`<item>-lang`).
+const ALLOWED = new Set([...ITEMS, ...ITEMS.map((item) => item + '-lang'), ...EXTRA_ITEMS]);
+// `extra`: more items, for a test of new ones (the workers' EXTRA_ITEMS
+// variable: names separated by spaces or commas).
+function isOurs(item, extra) {
+  return ALLOWED.has(item) || String(extra || '').split(/[\s,]+/).filter(Boolean).includes(item);
+}
 const FILE_RE = /^[A-Za-z0-9._-]+\.zim$/;
 
 // A single ascending range, which is also the only form browsers send
@@ -46,7 +55,7 @@ function reply(status, message) {
   });
 }
 
-export async function handleRequest(request) {
+export async function handleRequest(request, { extraItems = '' } = {}) {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS });
   }
@@ -55,8 +64,8 @@ export async function handleRequest(request) {
   if (!m) return reply(404, 'expected /<archive.org item>/<file>.zim');
   const item = m[1];
   const file = m[2];
-  if (!ITEM_RE.test(item) || !FILE_RE.test(file)) {
-    return reply(403, 'only StreetZim ZIMs (streetzim-* items) are served here');
+  if (!isOurs(item, extraItems) || !FILE_RE.test(file)) {
+    return reply(403, 'only the ZIMs of StreetZim\'s own items are served here (preview-proxy/items.js)');
   }
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return reply(405, 'GET or HEAD only');

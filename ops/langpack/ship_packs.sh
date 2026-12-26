@@ -9,7 +9,8 @@
 # BASE is the map as published: archive.org item streetzim-<REGION> lists it
 # with this MD5 (site_check.py checks). SHIP_BASE_ITEM and SHIP_PACK_ITEM
 # name other items (a preview on test items: streetzim-langtest-<REGION> and
-# streetzim-langtest-<REGION>-lang), SHIP_ITEM_TITLE the packs item's title. Steps, each logged with PDT times to
+# streetzim-langtest-<REGION>-lang; the range proxy must be told of them,
+# EXTRA_ITEMS in build-proxy/wrangler.toml), SHIP_ITEM_TITLE the packs item's title. Steps, each logged with PDT times to
 # $LANGPACK_WORK/logs/ship-<REGION>-<base>.log:
 #   1. region_meta.py: the languages (core + the map's regionLanguages that
 #      have a Wikipedia ZIM; a language without one is skipped and logged),

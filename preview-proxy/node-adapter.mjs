@@ -20,7 +20,7 @@ export async function nodeAdapter(req, res, baseUrl) {
   const request = new Request(baseUrl + req.url, { method: req.method, headers });
   let response;
   try {
-    response = await handleRequest(request);
+    response = await handleRequest(request, { extraItems: process.env.EXTRA_ITEMS });
   } catch (err) {
     res.writeHead(500, { 'Content-Type': 'text/plain' });
     res.end('proxy error: ' + (err && err.stack || err) + '\n');

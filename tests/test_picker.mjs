@@ -12,6 +12,7 @@
 //     in its name), another waits for Stream (a streamed map is replaced);
 //   - a saved stream whose server does not answer: its name and Remove are
 //     there at once;
+//   - ?zim= of a streetzim-* item that is not one of the project's is refused;
 //   - an installed (standalone) launch forwards to the viewer when a ZIM
 //     is loaded, and ?picker=1 keeps the picker;
 //   - the viewer's "could not open" bounce reason is shown once.
@@ -302,6 +303,20 @@ async function main() {
       await inViewer(page);
       r = await ask(page, { type: 'status' });
       assert.deepEqual([r.name, r.source], ['synthetic.zim', 'url']);
+    });
+
+    await scenario('?zim= of an archive.org item that only looks like ours is refused', noFsAccess, async (page) => {
+      const refused = async (zim) => {
+        await page.goto(origin + '/drive/?zim=' + encodeURIComponent(zim), { waitUntil: 'domcontentloaded' });
+        await titled(page, /^Can't stream that$/);
+        return (await status(page)).msg;
+      };
+      for (const zim of ['https://archive.org/download/streetzim-evil/osm-evil-2026-01-01.zim', 'streetzim-evil']) {
+        assert.match(await refused(zim), /streetzim-evil is not one of StreetZim's own maps/);
+      }
+      assert.equal((await ask(page, { type: 'status' })).present, false);
+      // One of ours gets as far as the proxy, which this site has not got.
+      assert.match(await refused('https://archive.org/download/streetzim-greece/osm-greece-2026-01-01.zim'), /not switched on/);
     });
 
     await scenario('?zim= of the same map with another viewer, or downloaded twice, opens the saved copy', noFsAccess, async (page) => {

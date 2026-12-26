@@ -16,6 +16,8 @@ UPSTREAM = "https://archive.org/download/"
 # so the webseed cannot use up the preview's share of the account's 100,000
 WEBSEED_DAILY_BUDGET = "50000"
 # MERGED = "0"   switches off /merged/ (the torrents' webseed and direct downloads)
+# EXTRA_ITEMS = "streetzim-langtest-greece"   more archive.org items than
+#                ../preview-proxy/items.js lists (a test of new ones)
 # OFF = "1"      switches off everything (1/true/yes/on, 0/false/no/off)
 
 # The daily meter, shared by all isolates (SQLite-backed Durable Objects are on

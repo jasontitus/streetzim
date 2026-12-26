@@ -3,7 +3,7 @@
 import { handleRequest } from './ia-range-proxy.js';
 
 export default {
-  fetch(request) {
-    return handleRequest(request);
+  fetch(request, env) {
+    return handleRequest(request, { extraItems: env && env.EXTRA_ITEMS });
   },
 };
