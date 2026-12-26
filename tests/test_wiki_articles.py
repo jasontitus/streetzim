@@ -320,6 +320,8 @@ class ReviewRegressionTests(unittest.TestCase):
         for html in ("<p>The name refers to the river that crosses it.</p>",
                      "<p><b>Karoo</b> refers to the region north of the mountains.</p>",
                      "<p>The term may also refer to the lake: it lies nearby.</p>",
+                     '<p>It may refer to the <a href="./L">lake</a>. Others say:</p>',
+                     "<p>Alb is a town. The table refers to the following years.</p>",
                      "<p><b>Alb</b> can refer to its people.</p><p>Other text:</p>"):
             self.assertFalse(wa._is_disambiguation(html), html)
         for html in ("<p><b>Roma</b> may refer to:</p>",
@@ -328,6 +330,9 @@ class ReviewRegressionTests(unittest.TestCase):
                      "<p><b>Union</b> can also refer to:\n</p>",
                      "<p><b>Springfield</b> may refer to the following places:</p>",
                      "<p><b>X</b> refers to</p><ul><li>a</li></ul>",
+                     '<p><b>Saint-Jean</b> may refer to several <a href="./C">communes</a> in <a href="./F">France</a>:</p>',
+                     "<p><b>Tripoli</b> may refer to one of the following cities</p><ul><li>a</li></ul>",
+                     "<p><b>X</b> refers to the following places in Iran:</p>",
                      '<div class="dmbox-body">x</div>'):
             self.assertTrue(wa._is_disambiguation(html), html)
 

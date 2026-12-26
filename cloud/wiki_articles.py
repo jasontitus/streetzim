@@ -124,7 +124,9 @@ _DISAMBIG_RE = re.compile(
     # "X refers to:" as a whole paragraph (a list follows). An article also
     # says "The name refers to the river ...": no colon, the sentence goes on.
     r'<p\b[^>]*>\s*(?:<b>)?[^<]{0,120}(?:</b>)?\s*(?:most commonly )?'
-    r'(?:(?:may|can|could) (?:also )?refer to(?:[^<.:]{0,80}:)?|(?:also )?refers? to:?)\s*</p>|'
+    r'(?:(?:may|can|could) (?:also )?refer to(?:(?:[^<.:]|</?[abi]\b[^>]*>){0,80}:)?|(?:also )?refers? to:?)\s*</p>|'
+    # "<b>X</b> refers to the following places", with or without the colon.
+    r'<p\b[^>]*>\s*<b\b[^>]*>[^<]{0,120}</b>\s*(?:(?:may|can|could) )?(?:also )?refers? to (?:(?:one|any) of )?the following\b|'
     r'\bmay refer to:|'
     # Other editions' disambiguation banners (fr, de, es, it, nl, pt, pl).
     r'Cette page d.homonymie|Begriffsklärungsseite|página de desambiguación|'
