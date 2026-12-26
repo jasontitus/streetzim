@@ -1154,7 +1154,10 @@ def _build_search(
             print("    Using all features (no bbox filter)")
             search_features = filtered_path
     elif use_streaming:
-        search_features = extract_searchable_features(mbtiles_path=mbtiles_path, output_dir=tmpdir)
+        # The file may cover far more than the area (a planet with --bbox).
+        search_features = extract_searchable_features(
+            mbtiles_path=mbtiles_path, output_dir=tmpdir,
+            bbox=parse_bbox(bbox_str) if bbox_str else None)
     else:
         search_features = extract_searchable_features(tiles=tiles, output_dir=tmpdir)
 

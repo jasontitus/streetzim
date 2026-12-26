@@ -100,6 +100,54 @@ def test_extracts_records_without_the_builder(tmp_path: Path, zoom: int):
     assert abs(cafe["lon"] - (b.west + (b.east - b.west) * 2000 / 4096)) < 1e-4
 
 
+@pytest.mark.parametrize(("box", "expected"), [
+    # Half of the Monaco tile: not the place in its other half, nor the
+    # tiles in its row and column, nor the other side of the world.
+    ("7.405,43.70,7.42,43.76", {"West"}),
+    ("7.38,43.70,7.45,43.76", {"West", "East", "Next"}),
+    # Across the antimeridian: both sides, not what lies between them.
+    ("179.9,-20,-179.9,-10", {"Far east", "Far west"}),
+    ("100,60,101,61", set()),
+])
+def test_a_build_of_a_part_of_the_tiles_indexes_that_part(tmp_path, box, expected):
+    """create_osm_zim's search step with --mbtiles (over 5 GB: streamed) and
+    --bbox. The whole file used to be read, and all of it could be found."""
+    import mercantile
+    fiji = mercantile.tile(179.95, -15, 14), mercantile.tile(-179.95, -15, 14)
+    places = [(8529, 5973, "West", 500), (8529, 5973, "East", 3500), (8530, 5973, "Next", 2000),
+              (8529, 100, "Same column", 2000), (100, 5973, "Same row", 2000),
+              (fiji[0].x, fiji[0].y, "Far east", 2000), (fiji[1].x, fiji[1].y, "Far west", 2000)]
+    mbtiles = tmp_path / "planet.mbtiles"
+    with sqlite3.connect(mbtiles) as con:
+        con.execute("CREATE TABLE tiles (zoom_level INT, tile_column INT, tile_row INT, tile_data BLOB)")
+        tiles = {}
+        for x, y, name, px in places:
+            tiles.setdefault((x, y), []).append({"geometry": f"POINT({px} 2000)",
+                                                 "properties": {"name": name, "class": "town"}})
+        for (x, y), feats in tiles.items():
+            con.execute("INSERT INTO tiles VALUES (14, ?, ?, ?)", (x, (1 << 14) - 1 - y,
+                        gzip.compress(mvt.encode([{"name": "place", "features": feats}]))))
+    out = tmp_path / "out"
+    out.mkdir()
+    script = tmp_path / "run.py"
+    script.write_text(textwrap.dedent(f"""
+        import sys, types
+        sys.path.insert(0, {str(ROOT)!r})
+        import create_osm_zim
+        if __name__ == "__main__":
+            args = types.SimpleNamespace(search_cache=None, pbf=None, wikidata=False)
+            got = create_osm_zim._build_search(
+                args=args, bbox_str={box!r}, mbtiles_path={str(mbtiles)!r}, pbf_path=None,
+                tiles=None, tmpdir={str(out)!r}, total_steps=5, use_streaming=True,
+                work_pbf=None, work_pbf_cut=False)
+            print("PATH=" + got[3])
+    """))
+    res = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stderr[-2000:]
+    path = [l for l in res.stdout.splitlines() if l.startswith("PATH=")][0][5:]
+    assert {json.loads(l)["name"] for l in open(path, encoding="utf-8")} == expected
+
+
 @pytest.mark.parametrize("output_to_disk", [False, True])
 def test_empty_mbtiles_produces_empty_search_feed(tmp_path, output_to_disk):
     from streetzim.search_extract import extract_searchable_features

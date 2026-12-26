@@ -27,6 +27,7 @@ import os
 import sqlite3
 import time
 
+from streetzim import area
 from streetzim.cpus import build_cpus
 from streetzim.workers import WorkerPool, exit_with_parent, watch_workers
 
@@ -561,6 +562,18 @@ def build_location_index(mbtiles_path):
     return lookup
 
 
+def _tiles_where(zoom, bbox):
+    """The SQL condition, with its values, for the tiles of one zoom: all of
+    them, or those `bbox` (which may cross the antimeridian) touches."""
+    if bbox is None:
+        return "zoom_level = ?", (zoom,)
+    from streetzim.tiles import _bbox_tile_ranges
+    ranges = _bbox_tile_ranges(bbox, zoom)
+    either = " OR ".join(
+        ["(tile_column BETWEEN ? AND ? AND tile_row BETWEEN ? AND ?)"] * len(ranges))
+    return f"zoom_level = ? AND ({either or '0'})", (zoom, *(v for r in ranges for v in r))
+
+
 def _process_tile_partition(args):
     """Worker: read a tile_column range from SQLite, extract and dedup search features.
 
@@ -569,15 +582,17 @@ def _process_tile_partition(args):
     mbtiles_path, col_start, col_end, search_layers, output_file = args[:5]
     # The five-field worker argument remains accepted by older library callers.
     search_zoom = args[5] if len(args) > 5 else 14
+    bbox = args[6] if len(args) > 6 else None
     import mapbox_vector_tile
     import sqlite3 as _sqlite3
 
     conn = _sqlite3.connect(str(mbtiles_path))
     cursor = conn.cursor()
+    where, values = _tiles_where(search_zoom, bbox)
     cursor.execute(
         "SELECT zoom_level, tile_column, tile_row, tile_data "
-        "FROM tiles WHERE zoom_level = ? AND tile_column >= ? AND tile_column < ?",
-        (search_zoom, col_start, col_end),
+        f"FROM tiles WHERE {where} AND tile_column >= ? AND tile_column < ?",
+        (*values, col_start, col_end),
     )
 
     seen = set()
@@ -616,6 +631,8 @@ def _process_tile_partition(args):
                     continue
                 for px, py in feature_points(geom.get("type", ""), coords):
                     lon, lat = tile_to_lnglat(z, x, y, px, py, extent)
+                    if bbox is not None and not area.contains(bbox, lon, lat):
+                        continue        # in a tile the box's edge cuts
                     dedup_key = (name.lower(), feature_type, round(lat, 4), round(lon, 4))
                     if dedup_key in seen:
                         continue
@@ -955,7 +972,7 @@ def sort_buffer(limit: int | None = None) -> str:
     return f"{max(limit // 4, 1 << 20) >> 10}K"
 
 
-def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None):
+def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None, bbox=None):
     """Extract named features from z14 vector tiles for search indexing.
 
     Decodes the highest-zoom tiles and extracts features with names from
@@ -964,7 +981,9 @@ def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None):
 
     Can operate in two modes:
     - tiles=dict: legacy mode, filters z14 from in-memory dict
-    - mbtiles_path=str: streaming mode, reads z14 directly from SQLite
+    - mbtiles_path=str: streaming mode, reads z14 directly from SQLite;
+      with `bbox` (minlon, minlat, maxlon, maxlat; streetzim.area) only the
+      tiles it touches, and only the features inside it
 
     If output_dir is set, writes features to a JSONL file on disk and returns
     the file path (freeing the in-memory list). Otherwise returns a list of dicts.
@@ -987,20 +1006,21 @@ def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None):
         "landuse": "area",
     }
 
+    if bbox is not None:
+        bbox = area.normalize(bbox)
     if mbtiles_path:
         # Streaming mode: each worker reads its own partition from SQLite
         conn = sqlite3.connect(str(mbtiles_path))
         search_zoom = 14
-        total_tiles = conn.execute(
-            "SELECT COUNT(*) FROM tiles WHERE zoom_level = 14"
-        ).fetchone()[0]
-        if total_tiles == 0:
+        if not conn.execute("SELECT 1 FROM tiles WHERE zoom_level = 14 LIMIT 1").fetchone():
             search_zoom = conn.execute("SELECT MAX(zoom_level) FROM tiles").fetchone()[0]
             if search_zoom is not None:
-                total_tiles = conn.execute(
-                    "SELECT COUNT(*) FROM tiles WHERE zoom_level = ?", (search_zoom,)
-                ).fetchone()[0]
                 print(f"    No z14 tiles found, using z{search_zoom}")
+        total_tiles = 0
+        if search_zoom is not None:
+            where, values = _tiles_where(search_zoom, bbox)
+            total_tiles = conn.execute(
+                f"SELECT COUNT(*) FROM tiles WHERE {where}", values).fetchone()[0]
         if not total_tiles:
             conn.close()
             print("    No tiles found in mbtiles")
@@ -1013,8 +1033,8 @@ def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None):
         # Balanced partitioning: query tile counts per column and split evenly
         print("    Querying tile distribution for balanced partitioning...")
         col_counts = conn.execute(
-            "SELECT tile_column, COUNT(*) FROM tiles WHERE zoom_level = ? "
-            "GROUP BY tile_column ORDER BY tile_column", (search_zoom,)
+            f"SELECT tile_column, COUNT(*) FROM tiles WHERE {where} "
+            "GROUP BY tile_column ORDER BY tile_column", values
         ).fetchall()
         conn.close()
 
@@ -1045,7 +1065,7 @@ def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None):
                 if current_count >= tiles_per_partition and part_idx < num_partitions - 1:
                     tmp_file = os.path.join(tmp_dir, f"features_{part_idx}.jsonl")
                     partitions.append((mbtiles_path, current_start, col + 1, search_layers,
-                                       tmp_file, search_zoom))
+                                       tmp_file, search_zoom, bbox))
                     part_idx += 1
                     current_start = col + 1
                     current_count = 0
@@ -1055,7 +1075,7 @@ def extract_searchable_features(tiles=None, mbtiles_path=None, output_dir=None):
                 tmp_file = os.path.join(tmp_dir, f"features_{part_idx}.jsonl")
                 last_col = col_counts[-1][0]
                 partitions.append((mbtiles_path, current_start, last_col + 1, search_layers,
-                                   tmp_file, search_zoom))
+                                   tmp_file, search_zoom, bbox))
 
             processed = 0
             total_features = 0
