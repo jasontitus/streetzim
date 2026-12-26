@@ -106,8 +106,16 @@ def overture_release(path: str | None) -> str | None:
     return m.group(1) if m else None
 
 
+# Where the generated pairing is true but the old name says something else:
+# the release with both columns calls doctors' offices "diagnostic_services".
+# "doctors" is OSM's name, which the labels, icons and Health chip know.
+_OVERRIDES = {"doctors_office": "doctors"}
+
+
 def _legacy(name: str) -> str | None:
     """The old name for a taxonomy name, or None if it has none."""
+    if name in _OVERRIDES:
+        return _OVERRIDES[name]
     if name in TAXONOMY_TO_LEGACY:
         return TAXONOMY_TO_LEGACY[name]
     return name if name in LEGACY_NAMES else None

@@ -984,6 +984,17 @@ def test_taxonomy_table_is_sorted_and_one_step():
         assert TAXONOMY_TO_LEGACY[new] == old
 
 
+def test_a_doctors_office_is_called_doctors():
+    """Not "diagnostic_services", its old Overture name."""
+    from cloud.chip_rules import CHIP_RULES
+    health = next(r for r in CHIP_RULES if r.id == "health")
+    for tax in ({"primary": "doctors_office"},
+                {"primary": "a_new_leaf", "hierarchy": ["health_care", "doctors_office", "a_new_leaf"]}):
+        assert overture_category(None, tax) == "doctors"
+    assert "doctors" in health.subtypes
+    assert overture_category({"primary": "diagnostic_services"}, None) == "diagnostic_services"
+
+
 def test_new_taxonomy_leaf_lands_in_its_old_chip():
     # 2026-09-23.1 split `hospital` into general_hospital etc.: the leaf has
     # no old name, its parent does, and the Health chip keeps the place.
