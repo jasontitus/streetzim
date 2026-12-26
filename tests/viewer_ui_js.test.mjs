@@ -1789,6 +1789,35 @@ await ok('a popup takes the cursor only as it opens, and not from a box being ty
   assert.strictEqual(calls, 1);
 });
 
+await ok('safe area: a page under the phone\'s and Kiwix\'s bars keeps clear of them, one already pushed down does not', () => {
+  const src = slice('// BEGIN safe-area', '// END safe-area');
+  const run = ({ inner = [440, 956], env = [0, 0], ua = 'iPhone', bars = true, protocol = 'zim:' }) => {
+    const css = {}, on = {}, later = [];
+    const window = { innerWidth: inner[0], innerHeight: inner[1], addEventListener: (t, f) => { (on[t] = on[t] || []).push(f); },
+                     webkit: bars ? { messageHandlers: { scrollHandler: {} } } : undefined };
+    const state = { env };
+    const document = { readyState: 'complete', documentElement: { style: { setProperty: (k, v) => { css[k] = v; }, removeProperty: (k) => { delete css[k]; } } },
+      body: { appendChild() {} }, createElement: () => ({ style: {}, remove() {}, getBoundingClientRect: () => ({ top: state.env[0], height: state.env[1] }) }) };
+    new Function('window', 'document', 'navigator', 'screen', 'location', 'setTimeout', src)(
+      window, document, { userAgent: ua, platform: '', maxTouchPoints: 5 }, { width: 440, height: 956 }, { protocol }, (f) => later.push(f));
+    const got = () => [css['--top-inset'], css['--safe-bottom']].join(' ');
+    return { got, window, state, fire: (t) => on[t].forEach((f) => f()), later: () => later.splice(0).forEach((f) => f()) };
+  };
+  assert.strictEqual(run({ env: [106, 78] }).got(), '106px 78px');                       // back from an article
+  assert.strictEqual(run({ env: [149, 78], inner: [440, 772] }).got(), '0px 0px');       // Kiwix pushed the page down
+  assert.strictEqual(run({}).got(), '106px 78px');                                       // iOS says nothing: estimated
+  assert.strictEqual(run({ bars: false }).got(), '62px 34px');                           // an app without those buttons
+  assert.strictEqual(run({ inner: [440, 772] }).got(), '0px 0px');
+  assert.strictEqual(run({ env: [0, 21], inner: [956, 440] }).got(), '0px 21px');        // on its side
+  assert.strictEqual(run({ env: [50, 21], inner: [956, 370] }).got(), '0px 0px');
+  assert.strictEqual(run({ env: [59, 34], protocol: 'https:' }).got(), ' ');             // the web app: CSS's own
+  assert.strictEqual(run({ env: [28, 24], ua: 'Android' }).got(), ' ');
+  // the bars change after the page is back, with no resize
+  const p = run({ inner: [440, 772] });
+  p.fire('pageshow'); p.window.innerHeight = 956; p.state.env = [106, 78]; p.later();
+  assert.strictEqual(p.got(), '106px 78px');
+});
+
 await ok('map buttons: below what covers the corner, zoom first when room is short', () => {
   const place = new Function(slice('// BEGIN map-buttons', '// END map-buttons') + '\nreturn _szMapButtonsPlace;')();
   // zoom ends 142 px down, Home 241, the layers 382; the locate button at 640

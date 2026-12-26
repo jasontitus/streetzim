@@ -461,7 +461,7 @@ function _renderFindResultsStrip(map, stash) {
     // Clear the dead touch band next to the app's bottom toolbar (see the
     // locate-button rule): without this the cards' lower half renders fine
     // but taps/swipes there are swallowed by native chrome gestures.
-    + 'padding-bottom:max(8px, min(var(--bottom-inset, 0px), 64px));'
+    + 'padding-bottom:max(8px, min(var(--bottom-inset, 0px), 64px), var(--safe-bottom, 0px));'
   );
 
   var header = document.createElement('div');
