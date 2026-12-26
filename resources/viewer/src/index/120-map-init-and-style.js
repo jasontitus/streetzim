@@ -830,12 +830,29 @@ if (!window.__szUnsupported) fetchConfig(1)
     var isNoZim = isConfig && (status === 404 || status === 500 ||
                                (status === 503 && !err.upstream));
     if (isPwaPath && isNoZim) {
-      try { sessionStorage.setItem('streetzim_redirect_reason', status === 500 ? 'zim-error' : 'no-zim'); }
-      catch (e) {}
-      // ?picker=1: an installed app's picker otherwise forwards straight
-      // back here when it believes a ZIM is loaded.
-      var pickerUrl = location.pathname.replace(/viewer\/?$/, '') + '?picker=1';
-      location.replace(pickerUrl);
+      var toPicker = function() {
+        try { sessionStorage.setItem('streetzim_redirect_reason', status === 500 ? 'zim-error' : 'no-zim'); }
+        catch (e) {}
+        // ?picker=1: an installed app's picker otherwise forwards straight
+        // back here when it believes a ZIM is loaded.
+        var pickerUrl = location.pathname.replace(/viewer\/?$/, '') + '?picker=1';
+        location.replace(pickerUrl);
+      };
+      // A hard reload (Shift+Reload) loads the page past the worker: the
+      // 404 is the website's, which has no map, and says nothing about the
+      // saved one. A normal reload brings the worker back; one a minute, for
+      // a browser that never lets it in.
+      var sw = navigator.serviceWorker;
+      if (status === 404 && sw && !sw.controller) {
+        sw.getRegistration().then(function(reg) {
+          var key = 'streetzim_worker_reload';
+          if (!reg || !reg.active || Date.now() - (+sessionStorage.getItem(key) || 0) < 60000) throw 0;
+          sessionStorage.setItem(key, String(Date.now()));
+          location.reload();
+        })['catch'](toPicker);
+        return;
+      }
+      toPicker();
       return;
     }
     if (isPwaPath && isConfig && err.upstream) {

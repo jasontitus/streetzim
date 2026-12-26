@@ -365,6 +365,14 @@
     try { return new URL(url).host; } catch (e) { return 'the web'; }
   }
 
+  // Whether the open ZIM has no map in it. Only the worker can tell: past
+  // it, the website answers 404 whatever the ZIM holds.
+  async function lacksMap() {
+    if (!navigator.serviceWorker.controller) return false;
+    try { return (await fetch('/drive/viewer/map-config.json', { cache: 'no-store' })).status === 404; }
+    catch (e) { return false; }
+  }
+
   // Forward debug-related query params so flags like ?debug=1 and
   // ?route=full survive the redirect into the viewer. Without this,
   // the picker stripped them silently and ?debug=1 was a no-op (seen
@@ -836,10 +844,12 @@
           'Remove it below and pick or stream it again.');
         openBtn.style.display = 'none';
       } else if (reason === 'no-zim') {
-        // Only reachable with a record present (an older build stored a
-        // ZIM without map-config.json, or the record went stale); with
-        // nothing stored refreshStatus already said "No ZIM loaded".
-        if (now.ok && now.present) {
+        // With a record present: an older build stored a ZIM without
+        // map-config.json, or the viewer loaded past the worker (a hard
+        // reload) and the map is fine. So ask the worker for the file before
+        // telling anyone to remove a map. With nothing stored refreshStatus
+        // already said "No ZIM loaded".
+        if (now.ok && now.loaded && await lacksMap()) {
           setStatus('err', 'The viewer could not use this ZIM',
             (now.name ? now.name + ' ' : 'It ') + 'opens but has no map in it (no map-config.json). ' +
             'Remove it and pick a StreetZim map.');

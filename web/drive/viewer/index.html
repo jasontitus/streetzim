@@ -3409,10 +3409,23 @@ var status = err && err.status;
 var isNoZim = isConfig && (status === 404 || status === 500 ||
 (status === 503 && !err.upstream));
 if (isPwaPath && isNoZim) {
+var toPicker = function() {
 try { sessionStorage.setItem('streetzim_redirect_reason', status === 500 ? 'zim-error' : 'no-zim'); }
 catch (e) {}
 var pickerUrl = location.pathname.replace(/viewer\/?$/, '') + '?picker=1';
 location.replace(pickerUrl);
+};
+var sw = navigator.serviceWorker;
+if (status === 404 && sw && !sw.controller) {
+sw.getRegistration().then(function(reg) {
+var key = 'streetzim_worker_reload';
+if (!reg || !reg.active || Date.now() - (+sessionStorage.getItem(key) || 0) < 60000) throw 0;
+sessionStorage.setItem(key, String(Date.now()));
+location.reload();
+})['catch'](toPicker);
+return;
+}
+toPicker();
 return;
 }
 if (isPwaPath && isConfig && err.upstream) {
@@ -4810,7 +4823,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = 'f4f4568d';
+var SZ_VIEWER_BUILD = 'ae221f01';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {

@@ -351,3 +351,49 @@ test('the browser build owns its job slot until sink cleanup finishes', async ()
   assert.equal(api.isRunning(), false);
   assert.deepEqual(api.ended, [true]);
 });
+
+// A map open at /drive/viewer/ and a hard reload: the page is loaded past the
+// service worker, so map-config.json is the website's 404, not the map's.
+function viewerFatal({ controller, active = true, last, storage = true }) {
+  const src = slice(read('resources/viewer/src/index/120-map-init-and-style.js'),
+    "    var isPwaPath = /", '    if (isPwaPath && isConfig && err.upstream)');
+  const store = new Map(last === undefined ? [] : [['streetzim_worker_reload', String(last)]]);
+  const seen = [];
+  const err = { _url: 'map-config.json', status: 404 };
+  new Function('err', 'location', 'navigator', 'sessionStorage', 'dbg', src)(err,
+    { pathname: '/drive/viewer/', search: '', replace: (u) => seen.push(u), reload: () => seen.push('reload') },
+    { serviceWorker: { controller, getRegistration: async () => (active ? { active: {} } : undefined) } },
+    { getItem: (k) => { if (!storage) throw new Error('denied'); return store.get(k) ?? null; },
+      setItem: (k, v) => { if (!storage) throw new Error('denied'); store.set(k, v); } }, () => {});
+  return new Promise((r) => setTimeout(() => r({ seen, reason: store.get('streetzim_redirect_reason') }), 5));
+}
+
+test('a viewer loaded past its worker reloads once instead of blaming the map', async () => {
+  assert.deepEqual(await viewerFatal({ controller: null }), { seen: ['reload'], reason: undefined });
+  const picker = { seen: ['/drive/?picker=1'], reason: 'no-zim' };
+  assert.deepEqual(await viewerFatal({ controller: {} }), picker, 'the worker itself says 404');
+  assert.deepEqual(await viewerFatal({ controller: null, active: false }), picker, 'no worker installed');
+  assert.deepEqual(await viewerFatal({ controller: null, last: Date.now() - 2000 }), picker, 'just tried');
+  assert.deepEqual(await viewerFatal({ controller: null, last: Date.now() - 3600e3 }), { seen: ['reload'], reason: undefined });
+  assert.deepEqual((await viewerFatal({ controller: null, storage: false })).seen, ['/drive/?picker=1'], 'cannot tell a second try');
+});
+
+test('the picker calls a map unusable only when the worker finds no map in it', async () => {
+  const page = read('web/drive/index.html');
+  const lacks = slice(page, '  async function lacksMap() {', '  // Forward debug-related');
+  const bounce = slice(page, '      let reason = null;', '      // Installed app (Add to Home Screen)');
+  const run = async (controller, answer) => {
+    const said = [], openBtn = { style: { display: '' } };
+    await new Function('navigator', 'fetch', 'sessionStorage', 'setStatus', 'openBtn', 'now',
+      `return (async () => { ${lacks} ${bounce} })();`)(
+      { serviceWorker: { controller } }, answer,
+      { getItem: () => 'no-zim', removeItem() {} }, (...a) => said.push(a[1]), openBtn,
+      { ok: true, present: true, loaded: true, name: 'monaco.zim' });
+    return [said, openBtn.style.display];
+  };
+  const bad = [['The viewer could not use this ZIM'], 'none'], fine = [[], ''];
+  assert.deepEqual(await run({}, async () => ({ status: 404 })), bad);
+  assert.deepEqual(await run({}, async () => ({ status: 200 })), fine);
+  assert.deepEqual(await run({}, async () => { throw new Error('offline'); }), fine);
+  assert.deepEqual(await run(null, async () => ({ status: 404 })), fine, "the website's own 404");
+});
