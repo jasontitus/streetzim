@@ -246,6 +246,33 @@ async function main() {
       assert.deepEqual([asked.length, (await ask(page, { type: 'status' })).name], [3, 'synthetic.zim']);
     });
 
+    await scenario('a yes to removing one map does not remove another, saved in a second tab meanwhile', noFsAccess, async (page) => {
+      await ready(page);
+      await pick(page);
+      await inViewer(page);
+      await ready(page, '?picker=1');
+      await page.evaluate((n) => Object.defineProperty(navigator, 'storage', { configurable: true, value: {
+        estimate: () => Promise.resolve({ quota: n, usage: n }), persist: () => Promise.resolve(false) } }), zim.length);
+      const later = path.join(siteDir, 'later.zim'), other = path.join(siteDir, 'other.zim');
+      fs.writeFileSync(later, zim);
+      fs.writeFileSync(other, zim);
+      const tab = await page.browserContext().newPage();
+      await tab.evaluateOnNewDocument(noFsAccess);
+      await ready(tab, '?picker=1');
+      page.on('dialog', async (d) => {
+        await pick(tab, later);
+        await inViewer(tab);
+        await page.bringToFront();                           // a tab behind draws no frames, and `titled` waits on them
+        await d.accept();
+      });
+      await pick(page, other);
+      await titled(page, /^Failed to open ZIM$|^Map open/);
+      const r = await ask(tab, { type: 'peek' });
+      assert.deepEqual([r.name, r.session], ['later.zim', false]);
+      assert.match((await status(page)).msg, /another tab/);
+      await tab.close();
+    });
+
     await scenario('?zim= with a saved map: another file waits for Stream, the same one just opens', noFsAccess, async (page) => {
       await ready(page);
       await pick(page);

@@ -379,7 +379,9 @@ self.addEventListener('message', (event) => {
       if (msg.type === 'set-zim') {
         const version = ++selectionVersion;
         await commits;
-        const expectedRevision = await readRevision();
+        // The page's answer from `peek`, when it asked before removing that
+        // map: one saved since, in another tab, was not asked about.
+        const expectedRevision = msg.revision !== undefined ? msg.revision : await readRevision();
         // Validate BEFORE persisting. Writing first meant a non-ZIM
         // (or truncated) file stuck as `current`: every request then
         // 500'd and the picker hid the Remove button because status
@@ -454,7 +456,7 @@ self.addEventListener('message', (event) => {
         // link replaces a saved map, and `status` would first reconnect a
         // streamed one, up to a minute when its server does not answer. A
         // session-only map has no record, only the worker's selection.
-        let { rec } = await readCurrent();
+        let { rec, revision } = await readCurrent();
         let session = false;
         if (!rec && selection) ({ rec, session } = await selection);
         reply.present = !!rec;
@@ -462,6 +464,7 @@ self.addEventListener('message', (event) => {
         reply.name = (rec && rec.name) || null;
         reply.url = rec && rec.url ? (rec.sourceUrl || rec.url) : null;
         reply.session = !!session;
+        reply.revision = revision;
       } else if (msg.type === 'clear-zim') {
         const version = ++selectionVersion;
         await commitSelection(version, async () => {

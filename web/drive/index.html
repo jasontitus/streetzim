@@ -491,7 +491,7 @@
             // worker holds one), which may have taken minutes to copy and
             // is all there is offline: only when the person says so.
             const fits = file.size * 1.02 <= est.quota;     // with nothing saved
-            const mine = await localMap();
+            const held = await heldMap(), mine = localMap(held);
             if (mine && !mine.session && !confirm(
               'Remove your saved copy of ' + mine.name + '?\n\n' +
               'There is no room to save ' + file.name + ' (' + size + ') as well. Opening it removes the saved map ' +
@@ -505,7 +505,10 @@
               file.name + ' · ' + size + (fits ? ' — not enough free room to store it, '
                 : ' — too large for this browser to store, ') + 'reading it directly instead.');
             const sess = await askSW({ type: 'set-zim', blob: file,
-                                       name: file.name, session: true });
+                                       name: file.name, session: true, revision: held.revision });
+            if (sess && /superseded/.test(sess.error || '')) {
+              throw new Error('Another map was opened or removed in another tab meanwhile. Nothing was changed here: pick the file again.');
+            }
             if (!sess || !sess.ok) throw new Error(sess && sess.error || 'could not open the file');
             setStatus('ok', 'Map open (not saved)',
               file.name + ' · ' + size + ' — opened directly from your device. '
@@ -685,15 +688,20 @@
     }
   }
 
-  // The map picked from this device that streaming another would push out
-  // (saved in the browser, or open for this session only), as the worker's
-  // {name, session}; null when there is none. A streamed map is only a
-  // URL, so replacing one loses nothing.
-  async function localMap() {
+  // What the worker holds: its answer to `peek`.
+  async function heldMap() {
     let r = await askSW({ type: 'peek' });
     // A worker from before this page (a deploy just landed) has no `peek`.
     if (r && !r.ok && /unknown message type/.test(r.error || '')) r = await askSW({ type: 'status' });
     if (!r || !r.ok) throw new Error(r && r.error || 'the app did not answer');
+    return r;
+  }
+
+  // The map picked from this device that streaming another would push out
+  // (saved in the browser, or open for this session only), as {name,
+  // session}; null when there is none. A streamed map is only a URL, so
+  // replacing one loses nothing.
+  function localMap(r) {
     return r.present && r.source === 'file' ? { name: r.name || '', session: !!r.session } : null;
   }
 
@@ -788,7 +796,7 @@
         const saveData = !!(navigator.connection && navigator.connection.saveData);
         let mine;
         try {
-          mine = await localMap();
+          mine = localMap(await heldMap());
         } catch (err) {
           setStatus('err', 'Status check failed', String(err && err.message || err));
           setBusy(false);

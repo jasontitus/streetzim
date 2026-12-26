@@ -162,19 +162,34 @@ test('a retired source stays removable and cannot serve a cached entry', async (
 
 test('peek names the selected map without opening it', async () => {
   const sw = drive();
-  assert.deepEqual(await sw.ask({ type: 'peek' }), { ok: true, present: false, source: null, name: null, url: null, session: false });
+  assert.deepEqual(await sw.ask({ type: 'peek' }), { ok: true, present: false, source: null, name: null, url: null, session: false, revision: null });
   // Opening this one would never end; the saved record alone answers.
   sw.record = { blob: { name: 'saved.zim', opening: deferred() }, name: 'saved.zim' };
   const pending = sw.ask({ type: 'status' });
   await new Promise(setImmediate);
-  assert.deepEqual(await sw.ask({ type: 'peek' }), { ok: true, present: true, source: 'file', name: 'saved.zim', url: null, session: false });
+  assert.deepEqual(await sw.ask({ type: 'peek' }), { ok: true, present: true, source: 'file', name: 'saved.zim', url: null, session: false, revision: null });
   sw.record.blob.opening.resolve();
   assert.equal((await pending).loaded, true);
   sw.record = { url: 'https://example.test/s.zim', name: 's.zim' };
   const streamed = await sw.ask({ type: 'peek' });
   assert.deepEqual([streamed.source, streamed.url], ['url', 'https://example.test/s.zim']);
   assert.ok((await sw.set({ name: 'open.zim' }, true)).ok);
-  assert.deepEqual(await sw.ask({ type: 'peek' }), { ok: true, present: true, source: 'file', name: 'open.zim', url: null, session: true });
+  const { revision, ...open } = await sw.ask({ type: 'peek' });
+  assert.deepEqual(open, { ok: true, present: true, source: 'file', name: 'open.zim', url: null, session: true });
+  assert.ok(revision);
+});
+
+test('a map is put in place of the one that was asked about, not of a later one', async () => {
+  const sw = drive();
+  await sw.set({ name: 'asked.zim' });
+  const { revision } = await sw.ask({ type: 'peek' });
+  await sw.set({ name: 'later.zim' });
+  const put = (rev) => sw.ask({ type: 'set-zim', blob: { name: 'new.zim' }, name: 'new.zim', session: true, revision: rev });
+  assert.match((await put(revision)).error, /superseded/);
+  assert.equal((await sw.ask({ type: 'peek' })).name, 'later.zim');
+  assert.equal(sw.record.name, 'later.zim');
+  assert.ok((await put((await sw.ask({ type: 'peek' })).revision)).ok);
+  assert.equal(sw.record, null);
 });
 
 // The shell half of web/drive/sw.js over a Cache API in memory. `net(path)`
