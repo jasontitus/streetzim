@@ -74,7 +74,7 @@ DEFAULT_CACHE_DIR = cache_root() / "wiki_articles_cache"
 # Tags we keep (everything else is unwrapped to its text). Block + inline
 # structure that reads/displays well; no media, tables, or interactivity.
 _KEEP_TAGS = {"p", "h2", "h3", "h4", "ul", "ol", "li", "b", "i", "em",
-              "strong", "blockquote", "dl", "dt", "dd", "br"}
+              "strong", "blockquote", "dl", "dt", "dd", "br", "sup", "sub"}
 
 # ---- images ------------------------------------------------------------
 # Kiwix "maxi" ZIMs already carry downscaled WebP thumbnails, so bundling
@@ -110,7 +110,7 @@ def _plain(text: str) -> str:
     carries (or `&amp;` renders literally), collapse whitespace, then
     escape exactly once for the attribute/element we emit it into."""
     import html as _html
-    t = re.sub(r"<[^>]+>", "", text)
+    t = re.sub(r"<[^>]+>", "", _superscripts(text))
     t = _html.unescape(t)
     t = re.sub(r"\s+", " ", t).strip()
     return (t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -263,6 +263,31 @@ def _remove_by_class(html: str, tagname: str, pred) -> str:
         prev = b
     out.append(html[prev:])
     return "".join(out)
+
+
+# A superscript that is a mark on the text, not part of it: a reference, a
+# "citation needed" or note tag, a language or listen mark.
+_MARK_SUP_RE = re.compile(r"cite_ref|mw:Extension/ref|\bclass=\"[^\"]*\b(?:reference|mw-ref|noprint|need_ref|"
+                          r"inline-template|template-fact|citation|indicateur-langue)", re.I)
+# A number is written with the characters for it: they outlive a reader that
+# strips the tags (captions, excerpts, narration), where 10<sup>6</sup> would
+# become 106.
+_SUPERSCRIPT = str.maketrans("0123456789+-\u2212", "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207a\u207b\u207b")
+
+
+def _superscripts(html: str) -> str:
+    """Drops the superscripts that mark a reference or a note; a number
+    becomes superscript characters (km²) and the rest stays a <sup>."""
+    import html as _html
+
+    def one(m: re.Match) -> str:
+        text = _html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
+        if not text or text[0] == "[" or _MARK_SUP_RE.search(m.group(1)):
+            return " "
+        if re.fullmatch(r"[+\-\u2212]?[0-9]+|[+\-\u2212]", text):
+            return text.translate(_SUPERSCRIPT)
+        return m.group(0)
+    return re.sub(r"<sup\b([^>]*)>((?:(?!<sup\b).)*?)</sup>", one, html, flags=re.S | re.I)
 
 
 # The article opens by a full-page navigation from the map (the viewer
@@ -562,8 +587,9 @@ def clean_article_html(html: str, title: str, source_url: str,
     # Tables nest (an infobox holds its location map's table): balanced.
     h = _remove_by_class(h, "table", lambda toks: True)
     for tag in ("script", "style", "figure", "nav", "aside",
-                "sup", "ol", "math", "audio", "video"):
+                "ol", "math", "audio", "video"):
         h = re.sub(rf"<{tag}\b[^>]*>.*?</{tag}>", " ", h, flags=re.S | re.I)
+    h = _superscripts(h)
     # Reference/nav/edit/banner containers by class, balanced: a banner
     # nests <div>s, and cutting at its first </div> left its text behind.
     h = _remove_by_class(h, "div", _boilerplate)
@@ -595,7 +621,7 @@ def clean_article_html(html: str, title: str, source_url: str,
     # Collapse whitespace (HTML ignores it anyway) + drop empty tags +
     # tidy the parentheticals the IPA removal empties out.
     h = re.sub(r"\s+", " ", h)
-    h = re.sub(r">\s+<", "><", h)
+    h = re.sub(r"(?<!</sup)(?<!</sub)>\s+<", "><", h)
     for _ in range(3):
         h = re.sub(r"<(p|li|ul|ol|h2|h3|h4|b|i|em|strong)>\s*</\1>", "", h)
     h = h.replace("&#160;", " ").replace("&nbsp;", " ")  # nbsp → space (TTS)

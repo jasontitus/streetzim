@@ -274,7 +274,9 @@ bundled all the same, found by title or by the reader's own search.
 Each article is trimmed at build time to a compact reader page
 (`cloud/wiki_articles.py:clean_article_html`): scripts/styles/tables/
 infoboxes/figures/nav/reference-lists/edit-links and the IPA/coordinate
-clutter removed, links unwrapped to text, attributes stripped, with a
+clutter removed, superscripts that mark a reference or a note removed (a
+number becomes superscript characters, km² and 10⁶, any other stays a
+`<sup>`), links unwrapped to text, attributes stripped, with a
 CC BY-SA source-link footer. Real articles trim ~8× (Camarillo Ranch
 House 98 KB → 12 KB; Nevada 630 KB → 67 KB). Measured size: ~0.2-1% of
 the California ZIM for the linkable set.

@@ -55,6 +55,31 @@ class CleanArticleTests(unittest.TestCase):
         self.assertTrue(out.startswith("<!DOCTYPE html>"))
 
 
+    def _body(self, html):
+        out = wa.clean_article_html(html, "T", "https://en.wikipedia.org/wiki/T")
+        return out.split("</h1>\n", 1)[1].split("\n<footer>")[0]
+
+    def test_superscripts_that_carry_meaning_are_kept(self):
+        for html, want in [
+                ("<p>an area of 12 km<sup>2</sup>.</p>", "<p>an area of 12 km\u00b2.</p>"),
+                ("<p>2.5&#160;\u00d7&#160;10<sup>6</sup> people</p>", "<p>2.5 \u00d7 10\u2076 people</p>"),
+                ("<p>84/km<sup><span>\u22122</span></sup></p>", "<p>84/km\u207b\u00b2</p>"),
+                ('<p>XIX<sup class="exposant">e</sup> si\u00e8cle</p>', "<p>XIX<sup>e</sup> si\u00e8cle</p>"),
+                ("<p>the 1<sup>st</sup> <i>Foo</i></p>", "<p>the 1<sup>st</sup> <i>Foo</i></p>"),
+                ("<p>H<sub>2</sub>O</p>", "<p>H<sub>2</sub>O</p>")]:
+            self.assertEqual(self._body(html), want)
+
+    def test_reference_and_note_marks_are_still_dropped(self):
+        for mark in ['<sup class="reference">[5]</sup>', '<sup class="mw-ref reference" id="cite_ref-1"><a href="#c">5</a></sup>',
+                     '<sup typeof="mw:Extension/ref"><a>3</a></sup>', '<sup><a href="#n">&#91;note 1&#93;</a></sup>',
+                     '<sup class="noprint Inline-Template">[<i>citation needed</i>]</sup>',
+                     '<sup class="need_ref_tag">r\u00e9f. n\u00e9cessaire</sup>', "<sup> </sup>"]:
+            self.assertEqual(self._body(f"<p>It is old{mark}. New.</p>"), "<p>It is old. New.</p>", mark)
+
+    def test_a_caption_keeps_its_superscripts(self):
+        self.assertEqual(wa._plain('Park, 3 km<sup>2</sup><sup class="reference">[1]</sup>'), "Park, 3 km\u00b2")
+
+
 class BundleTests(unittest.TestCase):
     def test_every_article_carries_a_back_to_map_bar(self):
         out = wa.clean_article_html("<p>x</p>", "Nevada",
