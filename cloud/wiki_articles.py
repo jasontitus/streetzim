@@ -76,6 +76,8 @@ DEFAULT_CACHE_DIR = cache_root() / "wiki_articles_cache"
 _KEEP_TAGS = {"p", "h2", "h3", "h4", "ul", "ol", "li", "b", "i", "em",
               "strong", "blockquote", "dl", "dt", "dd", "br", "sup", "sub"}
 
+_BLOCK_TAG = r"</?(?:p|h2|h3|h4|ul|ol|li|blockquote|dl|dt|dd|br)>"
+
 # ---- images ------------------------------------------------------------
 # Kiwix "maxi" ZIMs already carry downscaled WebP thumbnails, so bundling
 # them is cheap: measured on California's 11,613 linkable articles,
@@ -623,7 +625,9 @@ def clean_article_html(html: str, title: str, source_url: str,
     # Collapse whitespace (HTML ignores it anyway) + drop empty tags +
     # tidy the parentheticals the IPA removal empties out.
     h = re.sub(r"\s+", " ", h)
-    h = re.sub(r"(?<!</sup)(?<!</sub)>\s+<", "><", h)
+    # Around block tags only: "<b>Foo</b> <i>bar</i>" is two words.
+    h = re.sub(rf"({_BLOCK_TAG})\s+(?=<)", r"\1", h)
+    h = re.sub(rf"(?<=>)\s+(?={_BLOCK_TAG})", "", h)
     for _ in range(3):
         h = re.sub(r"<(p|li|ul|ol|h2|h3|h4|b|i|em|strong)>\s*</\1>", "", h)
     h = h.replace("&#160;", " ").replace("&nbsp;", " ")  # nbsp → space (TTS)

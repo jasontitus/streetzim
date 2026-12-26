@@ -79,6 +79,14 @@ class CleanArticleTests(unittest.TestCase):
                 ("<p>H<sub>2</sub>O</p>", "<p>H<sub>2</sub>O</p>")]:
             self.assertEqual(self._body(html), want)
 
+    def test_words_in_adjacent_inline_tags_stay_apart(self):
+        for html, want in [
+                ("<p><b>Foo</b> <i>bar</i></p>", "<p><b>Foo</b> <i>bar</i></p>"),
+                ('<p><a href="./F"><b>Foo</b></a>\n<span><i>bar</i></span></p>', "<p><b>Foo</b> <i>bar</i></p>"),
+                ("<ul>\n<li> <b>a</b> </li>\n<li>b</li>\n</ul>\n<p>c</p>",
+                 "<ul><li><b>a</b></li><li>b</li></ul><p>c</p>")]:
+            self.assertEqual(self._body(html), want)
+
     def test_reference_and_note_marks_are_still_dropped(self):
         for mark in ['<sup class="reference">[5]</sup>', '<sup class="mw-ref reference" id="cite_ref-1"><a href="#c">5</a></sup>',
                      '<sup typeof="mw:Extension/ref"><a>3</a></sup>', '<sup><a href="#n">&#91;note 1&#93;</a></sup>',
