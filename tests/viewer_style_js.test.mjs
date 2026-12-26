@@ -448,6 +448,18 @@ await ok('the Wiki panel\'s "Only <language>" row is a 44 px target on a phone',
   assert.match(media, /\.wiki-only-yours \{[^}]*min-height: (4[4-9]|[5-9]\d)px;/);
 });
 
+await ok('address suggestions are not cut off where the directions panel scrolls', () => {
+  // A list laid over a scrolling panel ends at the panel's edge: 45 of its
+  // 222 px showed on a phone. There it has to be part of the panel.
+  const scrolls = [...HTML.matchAll(/@media ([^{]+)\{\n([^]*?)\n  \}/g)]
+    .filter((m) => /#routing-panel[^{}]*\{[^}]*overflow-y: auto/.test(m[2]));
+  assert.deepStrictEqual(scrolls.map((m) => m[1].trim()),
+                         ['(max-width: 640px)', '(max-height: 500px) and (min-width: 601px)']);
+  for (const m of scrolls) {
+    assert.match(m[2], /#routing-panel \.routing-results \{ position: static; margin-inline-start: 18px; \}/, m[1]);
+  }
+});
+
 await ok('theme: light mode is untouched -- --szd-* exist only under html.sz-dark', () => {
   const used = new Set([...HTML.matchAll(/var\((--szd-[\w-]+),\s*([^)]+\)?)\)/g)].map(m => m[1]));
   assert.ok(used.size >= 8, 'the JS-built sheets should use the --szd-* tokens');

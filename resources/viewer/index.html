@@ -1137,6 +1137,7 @@ left: 8px; right: 8px; width: auto; max-width: none;
 max-height: 60vh; overflow-y: auto;
 }
 #routing-panel.minimized { max-height: none; overflow: visible; }
+#routing-panel .routing-results { position: static; margin-inline-start: 18px; }
 }
 .routing-field {
 display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
@@ -1490,6 +1491,7 @@ max-height: calc(var(--app-height, 100vh) - 66px - var(--top-inset, 0px));
 overflow-y: auto;
 }
 #wiki-panel { bottom: auto; }
+#routing-panel .routing-results { position: static; margin-inline-start: 18px; }
 }
 @media (max-height: 500px) {
 #search-results { max-height: calc(var(--app-height, 100vh) - 130px); }
@@ -4823,7 +4825,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = 'ae221f01';
+var SZ_VIEWER_BUILD = '0860850f';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {

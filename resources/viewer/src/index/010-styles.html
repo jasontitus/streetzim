@@ -843,6 +843,9 @@
       max-height: 60vh; overflow-y: auto;
     }
     #routing-panel.minimized { max-height: none; overflow: visible; }
+    /* The panel scrolls here, and would cut off a list laid over it: the
+       suggestions take their place in it, and it grows to hold them. */
+    #routing-panel .routing-results { position: static; margin-inline-start: 18px; }
   }
   .routing-field {
     display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
@@ -1232,6 +1235,7 @@
       overflow-y: auto;
     }
     #wiki-panel { bottom: auto; }
+    #routing-panel .routing-results { position: static; margin-inline-start: 18px; }
   }
   @media (max-height: 500px) {
     #search-results { max-height: calc(var(--app-height, 100vh) - 130px); }
