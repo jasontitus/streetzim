@@ -46,7 +46,7 @@ Output:
                          url_validation_cache.json next to script)
 
 Tunables:
-  --concurrency N        max in-flight HEAD requests (default 32)
+  --concurrency N        max URLs checked at once (default 32)
   --per-host-concurrency N    cap per hostname (default 4 — be a
                               good neighbour to small sites)
   --timeout SECONDS      per-request timeout (default 12)
@@ -130,6 +130,11 @@ PARKING_HOST_FRAGMENTS = (
     "buy-this-domain",
     "domainmarket",
 )
+
+# Answers to HEAD that say little about the page: servers and bot filters
+# that serve it to GET give them too, so the URL is asked for once more
+# with GET. 410, 429 and 502-504 stand: a GET would get the same.
+HEAD_REFUSED = frozenset({400, 403, 404, 405, 500, 501})
 
 # Body-content tells when --check-parking-body is on. Many squatters
 # return 200 with a templated "this domain is for sale" page hosted
@@ -228,7 +233,9 @@ async def _check_one(
     *,
     check_parking_body: bool = False,
 ) -> dict:
-    """HEAD the URL, fall back to GET (some servers reject HEAD).
+    """HEAD the URL; one GET when the answer is one a server that serves
+    the page may still give to HEAD (HEAD_REFUSED), or a dropped
+    connection. The verdict is then the GET's.
 
     Sets:
       status:        HTTP code or 'timeout'/'dns'/'ssl'/'conn'/'error'/
@@ -241,38 +248,43 @@ async def _check_one(
     """
     out = {"last_checked": _now_iso()}
     try:
-        # HEAD first — cheap. Some servers return 405 → retry GET.
-        async with session.head(
-            url,
-            timeout=aiohttp.ClientTimeout(total=timeout),
-            allow_redirects=True,
-        ) as resp:
-            status = resp.status
-            final_url = str(resp.url)
-            redirect_count = len(resp.history)
-            if status in (405, 501):
-                # HEAD not supported. Try GET (will also fall through
-                # to the parking-body check below if requested).
-                async with session.get(
-                    url,
-                    timeout=aiohttp.ClientTimeout(total=timeout),
-                    allow_redirects=True,
-                ) as gresp:
-                    status = gresp.status
-                    final_url = str(gresp.url)
-                    redirect_count = len(gresp.history)
-                    if check_parking_body and 200 <= status < 400:
-                        body_chunk = await _read_body_chunk(gresp)
-                        if _body_looks_parked(body_chunk):
-                            out.update({
-                                "status": "parked-body",
-                                "alive": False,
-                                "final_url": final_url,
-                                "redirect_count": redirect_count,
-                                "reason": "parking phrase in body",
-                            })
-                            return out
-        # Parker-host check on the final URL after HEAD.
+        # HEAD first — cheap.
+        status = None
+        try:
+            async with session.head(
+                url,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+                allow_redirects=True,
+            ) as resp:
+                status = resp.status
+                final_url = str(resp.url)
+                redirect_count = len(resp.history)
+        except aiohttp.ClientConnectorError:
+            raise               # never connected (DNS and TLS too): GET won't either
+        except (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError):
+            pass                # connected, then dropped
+        got = status is None or status in HEAD_REFUSED
+        if got:
+            async with session.get(
+                url,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+                allow_redirects=True,
+            ) as gresp:
+                status = gresp.status
+                final_url = str(gresp.url)
+                redirect_count = len(gresp.history)
+                if check_parking_body and 200 <= status < 400:
+                    body_chunk = await _read_body_chunk(gresp)
+                    if _body_looks_parked(body_chunk):
+                        out.update({
+                            "status": "parked-body",
+                            "alive": False,
+                            "final_url": final_url,
+                            "redirect_count": redirect_count,
+                            "reason": "parking phrase in body",
+                        })
+                        return out
+        # Parker-host check on the final URL.
         if 200 <= status < 400 and _looks_parked(final_url):
             out.update({
                 "status": "parked",
@@ -282,10 +294,10 @@ async def _check_one(
                 "reason": "redirected to parker host",
             })
             return out
-        # Optional body grep on the original (non-405) HEAD path —
+        # Optional body grep when HEAD was enough —
         # we'd need to re-fetch via GET to read the body. Skip
         # unless explicitly asked since it doubles request count.
-        if check_parking_body and 200 <= status < 400:
+        if check_parking_body and not got and 200 <= status < 400:
             try:
                 async with session.get(
                     url,
