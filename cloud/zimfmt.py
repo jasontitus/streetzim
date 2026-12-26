@@ -302,6 +302,11 @@ class HttpSource:
     def _add_region(self, start: int, data: bytes):
         import bisect
         i = bisect.bisect_left(self._region_starts, start)
+        if i < len(self._regions) and self._region_starts[i] == start:
+            # One region per start, the longest: _read looks at one only.
+            if len(data) > len(self._regions[i][1]):
+                self._regions[i] = (start, data)
+            return
         self._region_starts.insert(i, start)
         self._regions.insert(i, (start, data))
 
