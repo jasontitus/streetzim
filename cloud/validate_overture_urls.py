@@ -109,8 +109,8 @@ PARKING_HOSTS = frozenset({
     "buydomains.com",
     "parkingcrew.net",
     "smartname.com",
-    "ww16.parkingcrew.com",
-    "ww17.parkingcrew.com",
+    "parkingcrew.com",
+    "parkingpage.namecheap.com",
     "domainagents.com",
     "namesilo.com",
     "domainpunch.com",
@@ -122,9 +122,9 @@ PARKING_HOSTS = frozenset({
 
 # Substrings in the FINAL hostname (after redirect) that strongly
 # suggest a parking template even when the parent host isn't on the
-# list above. Fuzzy but cheap; only catches obvious cases.
+# list above. Fuzzy but cheap; only catches obvious cases. Not
+# "parking": garages and universities have it in their own names.
 PARKING_HOST_FRAGMENTS = (
-    "parking",       # parking.example.com / *.parkingcrew.com
     "domain-for-sale",
     "this-domain",
     "buy-this-domain",
@@ -153,8 +153,9 @@ PARKING_BODY_PHRASES = (
 )
 
 
-def _looks_parked(final_url: str) -> bool:
-    """True if the final-after-redirects hostname matches a known parker."""
+def _looks_parked(final_url: str, url: str = "") -> bool:
+    """True if the final-after-redirects hostname matches a known parker,
+    or `url` was redirected to another host whose name says so."""
     if not final_url:
         return False
     try:
@@ -169,6 +170,8 @@ def _looks_parked(final_url: str) -> bool:
     for parker in PARKING_HOSTS:
         if host == parker or host.endswith("." + parker):
             return True
+    if url and host == (urlparse(url).hostname or "").lower():
+        return False
     for frag in PARKING_HOST_FRAGMENTS:
         if frag in host:
             return True
@@ -285,7 +288,7 @@ async def _check_one(
                         })
                         return out
         # Parker-host check on the final URL.
-        if 200 <= status < 400 and _looks_parked(final_url):
+        if 200 <= status < 400 and _looks_parked(final_url, url):
             out.update({
                 "status": "parked",
                 "alive": False,

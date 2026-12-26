@@ -110,3 +110,16 @@ def test_no_second_request_where_get_would_fare_the_same(v):
 def test_the_body_check_after_a_get_asks_no_third_time(v):
     res, asked = _check(v, 405, 200, check_parking_body=True)
     assert (res["alive"], asked) == (True, ["head", "get"])
+
+
+def test_a_parking_business_is_not_a_parked_domain(v):
+    for url, final in [("https://cityparking.com/", "https://cityparking.com/"),
+                       ("https://www.cityparking.com/", "https://cityparking.com/en"),
+                       ("https://uni.example/parking", "https://parking.uni.example/"),
+                       ("https://this-domain.example/", "https://this-domain.example/")]:
+        res, _ = _check(v, (200, final), url=url)
+        assert (res["alive"], res["status"]) == (True, 200), url
+    for final in ("https://ww16.parkingcrew.com/x", "https://www.sedoparking.com/shop",
+                  "https://parkingpage.namecheap.com/", "https://buy-this-domain.example/"):
+        res, _ = _check(v, (200, final))
+        assert (res["alive"], res["status"]) == (False, "parked"), final
