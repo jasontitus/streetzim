@@ -96,6 +96,12 @@ async function main() {
     { path: '~w/de/wiki-article/Baz', mime: 'text/html', cluster: zstdCluster,
       data: Buffer.from('<html><head></head><body><nav class="sz-back"><a href="../../../index.html#map=12/47.1/9.5" ' +
                         'onclick="x">&#8592; Back to map</a></nav><p>Pack body.</p></body></html>') },
+    // One as cloud/wiki_articles.py writes it, with its bar's script.
+    { path: 'wiki-article/Built', mime: 'text/html', cluster: zstdCluster,
+      data: Buffer.from('<html><head></head><body><nav class="sz-back"><a href="../index.html" ' +
+                        'onclick="if(history.length>1){history.back();return false}">&#8592; Back to map</a></nav>' +
+                        '<script src="../sz-back.js"></script><p>Built.</p></body></html>') },
+    { path: 'sz-back.js', mime: 'application/javascript', data: Buffer.from('/* */'), cluster: zstdCluster },
     // Pages with scripts of their own, of three kinds.
     { path: 'evil.html', mime: 'text/html', cluster: zstdCluster,
       data: Buffer.from('<html><body onload="document.title=\'ran\'"><script>document.title="ran"</script><script src="evil.js"></script><p>evil</p></body></html>') },
@@ -372,6 +378,16 @@ async function main() {
           await p2.goto(origin + '/drive/viewer/wiki-article/Foo_Bar.html', { waitUntil: 'load' });
           await Promise.all([p2.waitForNavigation({ waitUntil: 'domcontentloaded' }), p2.click('.sz-back a')]);
           assert.equal(await p2.evaluate(() => location.pathname + location.search), '/drive/?picker=1');
+        } finally { await p2.close(); }
+      });
+      await check(label + ': an article as the build writes it opens without an error in the console', async () => {
+        const p2 = await page.browserContext().newPage();
+        const said = [];
+        p2.on('console', (m) => said.push(m.text()));
+        try {
+          await p2.goto(origin + '/drive/viewer/wiki-article/Built', { waitUntil: 'load' });
+          assert.equal(await p2.evaluate(() => document.querySelector('p').textContent), 'Built.');
+          assert.deepEqual(said, []);
         } finally { await p2.close(); }
       });
       await check(label + ': a Wikipedia pack\'s article gets it too, at its depth', async () => {

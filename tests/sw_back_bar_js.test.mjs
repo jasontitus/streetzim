@@ -40,10 +40,19 @@ const BUILT_REAL = '<html><head></head><body><nav class="sz-back"><a href="../..
 await ok('the bar as the build writes it is reworded too (a ">" in its onclick)', () => {
   const out = run(BUILT_REAL, 'hi');
   assert.ok(out.includes('<a href="/drive/viewer/" onclick="if(history.length>1){history.back();return false}">' +
-    '&#8592; मानचित्र पर लौटें</a></nav><script src="../sz-back.js"></script>'), out);
+    '&#8592; मानचित्र पर लौटें</a></nav><p>Pack body.</p>'), out);
   assert.ok(!out.includes('Back to map'));
   assert.ok(run(BUILT_REAL, 'ar').includes('<span dir="rtl">&#8594; العودة إلى الخريطة</span></a></nav>'));
-  assert.strictEqual(run(BUILT_REAL, 'en'), BUILT_REAL.replace('../../../index.html', '/drive/viewer/'));
+  assert.strictEqual(run(BUILT_REAL, 'en'), BUILT_REAL.replace('../../../index.html', '/drive/viewer/')
+    .replace('<script src="../sz-back.js"></script>', ''));
+});
+
+await ok('the build\'s script that words the bar is left out: the policy refuses it, with an error in the console', () => {
+  const built = fs.readFileSync(`${REPO}/cloud/wiki_articles.py`, 'utf8');
+  assert.ok(built.includes('</a></nav><script src=\\"{own}{BACK_BAR_SCRIPT}\\"></script>') && built.includes('BACK_BAR_SCRIPT = "sz-back.js"'));
+  for (const up of ['../', '../../', '../../../']) {
+    assert.ok(!run(BUILT_REAL.replace('src="../', 'src="' + up), 'de').includes('<script'), up);
+  }
 });
 
 await ok('the policy on a ZIM\'s pages lets the bar\'s own onclick through, as written here and by the build', async () => {

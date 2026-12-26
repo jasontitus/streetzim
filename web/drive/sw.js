@@ -747,6 +747,9 @@ function withBackToMap(data, lang) {
     // view stamped after the file name (#map=…) is kept.
     html = html.replace(/(<nav class="sz-back"><a href=")(?:\.\.\/)+index\.html(#[^"]*)?"/,
                         (m, open, frag) => open + '/drive/viewer/' + (frag || '') + '"');
+    // The script that words the bar where there is no worker (Kiwix):
+    // done below, and ZIM_PAGE_CSP would refuse it with a console error.
+    html = html.replace(/(<\/nav>)<script src="(?:\.\.\/)+sz-back\.js"><\/script>/, '$1');
     // The build writes the words in English. The link's attributes are
     // quoted and its onclick holds a '>' (history.length>1).
     const words = backToMapText(lang);
