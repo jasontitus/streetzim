@@ -800,6 +800,42 @@ await ok('the HUD on a synthetic route: exits, on-ramps, slip roads in town, an 
   assert.match(src, /\} else if \(enteringLink && \(linkCue = szLinkCue\(nextTurn, state\.route\.turns, name\)\)\) \{\n[^\n]*\n[^\n]*\n\s+streetEl\.textContent = linkCue;/);
 });
 
+// Coords from steps [metres east, metres north] off a point; roads as
+// [flags, steps, cls], their distM what the graph gives (0.1 m per edge).
+function steppedRoute(roads) {
+  const lat0 = 37.9, toRad = Math.PI / 180;
+  const m = 6371000 * toRad;
+  let lat = lat0, lon = 23.7;
+  const coords = [[lon, lat]];
+  const out = roads.map(([flags, steps, cls = 11], i) => {
+    let distM = 0;
+    for (const [e, n] of steps) {
+      lat += n / m; lon += e / (m * Math.cos(lat * toRad));
+      coords.push([lon, lat]);
+      distM += Math.round(Math.hypot(e, n) * 10) / 10;
+    }
+    return { nameIdx: i, flags, cls0: cls, cls1: cls, distM };
+  });
+  return { coords, distance: out.reduce((t, r) => t + r.distM, 0), time: 60, roads: out };
+}
+
+await ok('the HUD puts each turn on its junction, edge lengths rounded up or down', () => {
+  const augment = new Function(hudCode() + '\nreturn augmentRouteForDriving;')();
+  const idx = (roads) => augment(steppedRoute(roads)).turns.map((t) => t.coordIdx);
+  for (const len of [50.06, 50.04]) {                  // 50.1 and 50.0 in the graph
+    assert.deepStrictEqual(idx([[0, [[len, 0], [len, 0]]], [0, [[0, -len], [len, 0]]], [0, [[0, len]]]]), [2, 4], String(len));
+    // The last road is one straight edge: the turn still has a way out.
+    assert.deepStrictEqual(idx([[0, [[len, 0]]], [0, [[0, -len]]]]), [1], String(len));
+  }
+  // The rounding of a long way does not add up to the wrong junction.
+  const block = [0, Array.from({ length: 20 }, () => [10.04, 0])];
+  assert.deepStrictEqual(idx([block, block, block, [0, [[0, 2], [0, 2]]], [0, [[6, 0]]]]), [20, 40, 60, 62]);
+  // A road of no length, and a route of one point twice.
+  assert.deepStrictEqual(idx([[0, [[20, 0]]], [0, [[0, 0]]], [0, [[0, 20]]]]).map((i) => i >= 1 && i <= 2), [true, true]);
+  const p = [23.7, 37.9];
+  assert.deepStrictEqual(augment({ coords: [p, p], distance: 0, time: 0, roads: [{ distM: 0 }, { distM: 0 }] }).turns[0].coordIdx, 0);
+});
+
 // The route engines' road building, run: the worker's (with its leg join)
 // and the main thread's (530, shared with 540).
 function engineCode(file, names) {

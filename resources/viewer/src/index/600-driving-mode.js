@@ -67,7 +67,7 @@
 
   // Augment a route with data the HUD needs:
   //   cumM[i]  — distance from start to coords[i] (meters)
-  //   turns[]  — { distM, coordIdx, nameIdx, flags, fromFlags, toCls, fromCls }
+  //   turns[]  — { distM, coordIdx (never the last coord), nameIdx, flags, fromFlags, toCls, fromCls }
   //              for each road-name-or-flags change. flags = road you're
   //              entering, fromFlags = road you're leaving (bit 0 roundabout,
   //              bit 1 link); toCls / fromCls their road classes (where the
@@ -82,18 +82,22 @@
         coords[i][1],     coords[i][0]
       );
     }
-    // Map road boundaries (by cumulative metric distance) to coord indices.
-    // roads[].distM is the length of each named stretch, so prefix-sum gives
-    // the cumulative distance of each boundary between roads[i] and roads[i+1].
+    // Map road boundaries (by metric distance) to coord indices.
+    // roads[].distM is the length of each named stretch, a sum of edge
+    // lengths rounded to 0.1 m, so it can come out a little under or over
+    // cumM: the boundary is the coord nearest to where the road before it
+    // began plus its length (from there, so the rounding does not add up).
     var turns = [];
     var running = 0;
     var roads = route.roads || [];
-    var searchFrom = 0;
+    var last = Math.max(coords.length - 2, 0);
+    var ci = 0;
     for (var r = 0; r < roads.length - 1; r++) {
       running += roads[r].distM;
-      // Find first coord whose cumM >= running
-      while (searchFrom < coords.length && cumM[searchFrom] < running) searchFrom++;
-      var ci = Math.min(searchFrom, coords.length - 1);
+      var from = ci, at = cumM[ci] + roads[r].distM;
+      while (ci < coords.length - 1 && cumM[ci] < at) ci++;
+      if (ci > from && at - cumM[ci - 1] < cumM[ci] - at) ci--;
+      ci = Math.min(ci, last);
       turns.push({
         distM: running,
         coordIdx: ci,

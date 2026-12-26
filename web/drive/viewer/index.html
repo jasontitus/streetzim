@@ -4810,7 +4810,7 @@ return true;
 // END rtl-text
 // BEGIN view-home-about
 var SZ_VIEWER_VERSION = '1.0.0';
-var SZ_VIEWER_BUILD = 'df822433';
+var SZ_VIEWER_BUILD = '9bc5fd3a';
 var SZ_VIEW_PREFIX = 'streetzim.view.';
 function _szStorage() {
 try {
@@ -14317,11 +14317,14 @@ coords[i][1],     coords[i][0]
 var turns = [];
 var running = 0;
 var roads = route.roads || [];
-var searchFrom = 0;
+var last = Math.max(coords.length - 2, 0);
+var ci = 0;
 for (var r = 0; r < roads.length - 1; r++) {
 running += roads[r].distM;
-while (searchFrom < coords.length && cumM[searchFrom] < running) searchFrom++;
-var ci = Math.min(searchFrom, coords.length - 1);
+var from = ci, at = cumM[ci] + roads[r].distM;
+while (ci < coords.length - 1 && cumM[ci] < at) ci++;
+if (ci > from && at - cumM[ci - 1] < cumM[ci] - at) ci--;
+ci = Math.min(ci, last);
 turns.push({
 distM: running,
 coordIdx: ci,
