@@ -502,7 +502,7 @@ function boot(o = {}) {
     part('145-cards.js') + `
     var SZ_LANG2 = null; function _szShownNames(r) { return [r.n]; } function szUnit() { return 'metric'; }
     function szFormatDistance(m) { return m + ' m'; } function szDuration(m) { return m + ' min'; }
-    function szCoordText(a, b) { return a + ', ' + b; } function dbg() {} function describeError(e) { return '' + e; }
+    function szCoordText(a, b) { return a + ', ' + b; } function szToTrue(lon, lat) { return [lon, lat]; } function dbg() {} function describeError(e) { return '' + e; }
     ` + APP + '\ninitRouting(map, config);')(
     env, document, window, map, maplibregl, { geolocation: o.nogeo ? undefined : geo }, { search: '', href: 'http://x/' },
     { getItem: () => null, setItem() {}, removeItem() {} }, o.fetch || (() => Promise.reject(new Error('offline'))),

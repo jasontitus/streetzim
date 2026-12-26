@@ -2,7 +2,11 @@
   // Project GPS onto the route polyline, show next-turn distance + ETA,
   // keep camera pitched/zoomed and oriented to the direction of travel.
 
+  // Metres between two map positions, measured as the build measures the
+  // roads: between the real places, which on a polar map (122) are others.
   function haversineMeters(lat1, lon1, lat2, lon2) {
+    var p = szToTrue(lon1, lat1), q = szToTrue(lon2, lat2);
+    lon1 = p[0]; lat1 = p[1]; lon2 = q[0]; lat2 = q[1];
     var R = 6371000;
     var toRad = Math.PI / 180;
     var dLat = (lat2 - lat1) * toRad;

@@ -748,7 +748,9 @@ function hudCode() {
     const m = new RegExp('\\n  function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}').exec(src);
     assert.ok(m, name); return m[0];
   };
-  return ['haversineMeters', 'bearingDeg', 'augmentRouteForDriving', 'szLinkKind', 'szLinkCue'].map(take).join('\n');
+  // szToTrue (122-polar.js): what it is given, but on a polar map.
+  return 'var szToTrue = (lon, lat) => [lon, lat];\n' +
+    ['haversineMeters', 'bearingDeg', 'augmentRouteForDriving', 'szLinkKind', 'szLinkCue'].map(take).join('\n');
 }
 // roads: [name, flags, cls0, cls1, distM]; coords along a meridian, 1 m apart.
 function syntheticRoute(roads) {
@@ -834,6 +836,20 @@ await ok('the HUD puts each turn on its junction, edge lengths rounded up or dow
   assert.deepStrictEqual(idx([[0, [[20, 0]]], [0, [[0, 0]]], [0, [[0, 20]]]]).map((i) => i >= 1 && i <= 2), [true, true]);
   const p = [23.7, 37.9];
   assert.deepStrictEqual(augment({ coords: [p, p], distance: 0, time: 0, roads: [{ distM: 0 }, { distM: 0 }] }).turns[0].coordIdx, 0);
+});
+
+await ok('on a polar map a turn is on its junction too: its road lengths are real, its positions are not', () => {
+  const src = fs.readFileSync(`${REPO}/resources/viewer/src/index/122-polar.js`, 'utf8');
+  const polar = src.slice(src.indexOf('// BEGIN shared-polar'), src.indexOf('// END shared-polar'));
+  const run = new Function(polar + hudCode().replace(/^.*\n/, '') + '\n_szPolar = true;' +
+    'return { augment: augmentRouteForDriving, toMap: szToMap };')();
+  // Out of McMurdo: 20 km south in steps of 100 m, then 1 km east.
+  const m = 6371000 * Math.PI / 180, at = (k, e) => run.toMap(166.67 + e / m / Math.cos(78.03 * Math.PI / 180), -77.85 - k * 100 / m);
+  const coords = Array.from({ length: 201 }, (_, k) => at(k, 0)).concat(Array.from({ length: 10 }, (_, k) => at(200, (k + 1) * 100)));
+  const r = run.augment({ coords, distance: 21000, time: 60, roads: [{ nameIdx: 0, distM: 20000 }, { nameIdx: 1, distM: 1000 }] });
+  assert.strictEqual(r.turns[0].coordIdx, 200);
+  assert.ok(Math.abs(Math.abs(r.turns[0].delta) - 90) < 1, String(r.turns[0].delta));
+  assert.ok(Math.abs(r.cumM[200] - 20000) < 1 && Math.abs(r.cumM[210] - 21000) < 1, `${r.cumM[200]} ${r.cumM[210]}`);
 });
 
 // The route engines' road building, run: the worker's (with its leg join)
