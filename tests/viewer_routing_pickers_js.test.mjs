@@ -1521,7 +1521,7 @@ function popups(o = {}) {
   const document = { createElement: node, createTextNode: (t) => ({ textContent: t }), activeElement: null };
   class Popup {
     constructor() { this.options = {}; this.took = []; }    // whether each content could take the focus
-    setLngLat() { return this; } setDOMContent(d) { this.dom = d; this.took.push(this.options.focusAfterOpen); return this; }
+    setLngLat(at) { this.at = at; return this; } setDOMContent(d) { this.dom = d; this.took.push(this.options.focusAfterOpen); return this; }
     getElement() { return { contains: (x) => !!x && x.popup === this }; }
     addTo() { open.push(this); this.shown = true; return this; } isOpen() { return !!this.shown; } remove() { this.shown = false; }
   }
@@ -1533,8 +1533,8 @@ function popups(o = {}) {
     map, '', () => { f.n++; return new Promise((r) => wait.push((d) => r({ ok: true, json: async () => d }))); }, window, { Popup },
     (p) => p.name, (x) => x, () => [], () => '', () => null, () => {}, [],
     document, () => {});
-  const tap = async (name, qid, x) => {
-    map.feats = [{ properties: { name, wikidata: qid }, geometry: { type: 'Point', coordinates: [0, 0] } }];
+  const tap = async (name, qid, x, geometry = { type: 'Point', coordinates: [0, 0] }) => {
+    map.feats = [{ properties: { name, wikidata: qid }, geometry }];
     on.click[0]({ point: { x, y: 0 }, lngLat: { lat: 1, lng: 2 }, originalEvent: {} });
     await tick(540);
   };
@@ -1579,6 +1579,22 @@ await ok('Directions in a popup goes through directionsTo', async () => {
   const btn = p.map._buildDirectionsButton(1, 2, 'A');
   btn.on.click({ target: {} });
   assert.deepStrictEqual(asked, [[1, 2, 'A']]);
+});
+await ok('Directions from a tapped place lead to the place, not to where the finger was', async () => {
+  // The tap is at 1, 2. A lake's outline has no one point: there it counts.
+  const line = { type: 'LineString', coordinates: [[0, 0], [5, 5]] };
+  for (const [geometry, to] of [[{ type: 'Point', coordinates: [2.35, 1.05] }, [1.05, 2.35]], [line, [1, 2]]]) {
+    for (const facts of [false, true]) {                   // before its facts are in, and with them
+      const asked = [];
+      const p = popups({ routing: { panelActive: false, directionsTo: (...a) => asked.push(a) } });
+      await p.tap('A', 'Q123', 0, geometry);
+      const popup = p.showing()[0];
+      if (facts) { p.f.wait[0]({ Q123: { d: 'a' } }); await tick(); }
+      assert.deepStrictEqual(popup.at, { lat: 1, lng: 2 });          // the popup stays by the finger
+      popup.dom.children.at(-1).on.click({ target: {} });
+      assert.deepStrictEqual(asked, [[...to, 'A']]);
+    }
+  }
 });
 await ok('the cursor stays a crosshair while a tap picks a route point', async () => {
   const p = popups({ routing: { panelActive: true } });

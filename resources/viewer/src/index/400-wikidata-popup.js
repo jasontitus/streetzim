@@ -361,6 +361,14 @@ function initWikidataPopups(map, config) {
     if (popup.options) popup.options.focusAfterOpen = false;
   }
 
+  // Where the tapped place is: its label's point; for a line or an area, the
+  // point tapped. A tap on a city's name at a low zoom is kilometres off.
+  function placePoint(e, feat) {
+    var g = feat.geometry;
+    return g && g.type === 'Point' && g.coordinates
+      ? { lng: g.coordinates[0], lat: g.coordinates[1] } : e.lngLat;
+  }
+
   // The name, the article links and Directions at once; the facts when their
   // chunk is in (seconds, the first time: nothing at all showed until then,
   // and the tap looked lost).
@@ -370,7 +378,7 @@ function initWikidataPopups(map, config) {
     function dom(chunk) {
       // In the map's language where its Wikipedia pack has the place (100).
       var wd = _wikiLocalFacts((chunk && chunk[qid]) ? chunk[qid] : null, qid);
-      return buildWikiPopupDOM(name, wd, e.lngLat, _wikiArticleLinks(qid, null));
+      return buildWikiPopupDOM(name, wd, placePoint(e, feat), _wikiArticleLinks(qid, null));
     }
     var popup = new maplibregl.Popup({ maxWidth: '320px', offset: POPUP_OFFSET })
       .setLngLat(e.lngLat)
@@ -396,11 +404,7 @@ function initWikidataPopups(map, config) {
     // the search records carry.
     var name = szLabelOf(props);
     var shown = szDisplayLabelOf(props);
-    var g = feat.geometry;
-    var lat = e.lngLat.lat, lon = e.lngLat.lng;
-    if (g && g.type === 'Point' && g.coordinates) {
-      lon = g.coordinates[0]; lat = g.coordinates[1];
-    }
+    var at = placePoint(e, feat), lat = at.lat, lon = at.lng;
     var kind = props.subclass || props.class || '';
     // A base without Wikidata of its own can still have Wikipedia packs:
     // their articles for the label's Q-ID go above "Directions to here".
