@@ -63,6 +63,8 @@ tmp/*.zst
 tmp/*.bin
 *.pid
 *.lock
+# ops/langpack/fresh_all.py: made, not deployed yet
+/tmp/.fresh-deploy-pending
 *.bak-*
 *.patch
 rejected-zims/

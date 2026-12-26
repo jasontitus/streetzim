@@ -16,9 +16,11 @@ local copy (said so); one whose index lacks only the item's current nodes
 gets them written in. A region whose metadata archive.org did not give is a
 failure. A map built by a script of its own (a --projection flag in
 cloud/region-build-flags.tsv, docs/polar-maps.md) is skipped: its viewer
-comes with a rebuild. --deploy then deploys the preview channel and, under
-the site-deploy lock, the live site (web/generate.py, firebase deploy), as
-ops/langpack/pack_queue.sh does. Exit 0 when every region is done or
+comes with a rebuild. --deploy then deploys the preview channel (not with
+--preview '') and, under the site-deploy lock, the live site
+(web/generate.py, firebase deploy), as ops/langpack/pack_queue.sh does: when
+something was made, now or by an earlier run whose deploy failed or that had
+no --deploy (the marker tmp/.fresh-deploy-pending, beside the lock). Exit 0 when every region is done or
 skipped for being current, 1 when any failed or had no local copy.
 """
 from __future__ import annotations
@@ -34,6 +36,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if ROOT not in sys.path:
@@ -160,12 +163,13 @@ def record_nodes(dirs: list[str], nodes: list[str]) -> None:
         os.replace(tmp, p)
 
 
-def deploy(preview: str, prod: str, lock: str, firebase: str) -> bool:
+def deploy(preview: str | None, prod: str, lock: str, firebase: str) -> bool:
     ok = True
-    say(f"deploy: the preview channel (from {preview})")
-    r = subprocess.run([firebase, "hosting:channel:deploy", "swiss-languages", "--expires", "30d", "--project",
-                        "streetzim"], cwd=preview)
-    ok &= r.returncode == 0
+    if preview:
+        say(f"deploy: the preview channel (from {preview})")
+        r = subprocess.run([firebase, "hosting:channel:deploy", "swiss-languages", "--expires", "30d", "--project",
+                            "streetzim"], cwd=preview)
+        ok &= r.returncode == 0
     os.makedirs(os.path.dirname(lock), exist_ok=True)
     with open(lock, "a") as fh:
         say(f"deploy: waiting for the site-deploy lock {lock}")
@@ -204,6 +208,10 @@ def main(argv: list[str] | None = None) -> int:
     ids = a.regions.split(",") if a.regions else regions(os.path.join(ROOT, "cloud", "regions.tsv"))
     work = a.work or os.path.join(a.maps, "langpack-work", "fresh-viewer")
     made, failed, missing = [], [], []
+    prod = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(a.site))))
+    pending = Path(prod, "tmp", ".fresh-deploy-pending")
+    if not a.dry_run:
+        pending.parent.mkdir(parents=True, exist_ok=True)
     own = own_builds(a.build_flags)
     for rid in ids:
         if not re.fullmatch(r"[a-z0-9-]+", rid):
@@ -233,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         if state == "nodes":
             dirs = [site_dir] + ([os.path.join(a.preview, f"{rid}-viewer")] if a.preview else [])
             try:
+                pending.touch()
                 record_nodes([d for d in dirs if os.path.isfile(os.path.join(d, "fresh.json"))], nodes)
             except (OSError, ValueError, KeyError, TypeError) as e:
                 say(f"{rid}: could not record the item's nodes ({e}); made again")
@@ -251,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         if r.returncode:
             say(f"{rid}: fresh_viewer.py rc={r.returncode}"); failed.append(rid); continue
+        pending.touch()                          # current from here on: a later run would not make it again
         if a.preview:
             dst = os.path.join(a.preview, f"{rid}-viewer")
             tmp = dst + ".new"
@@ -266,12 +276,14 @@ def main(argv: list[str] | None = None) -> int:
         say(f"{rid}: done")
     say(f"made {len(made)}: {' '.join(made) or '-'}; failed {len(failed)}: {' '.join(failed) or '-'}; "
         f"no local copy {len(missing)}: {' '.join(missing) or '-'}")
-    if a.deploy and made and not a.dry_run:
-        prod = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(a.site))))
+    if a.deploy and (made or pending.exists()) and not a.dry_run:
+        if not made:
+            say("an earlier run's work was not deployed yet")
         preview_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(a.preview)))) if a.preview else None
-        if preview_root and not deploy(preview_root, prod, os.path.join(prod, "tmp", ".site-deploy.lock"),
-                                       os.environ.get("FIREBASE", "firebase")):
+        if not deploy(preview_root, prod, os.path.join(prod, "tmp", ".site-deploy.lock"),
+                      os.environ.get("FIREBASE", "firebase")):
             return 1
+        pending.unlink(missing_ok=True)
     return 1 if failed or missing else 0
 
 
